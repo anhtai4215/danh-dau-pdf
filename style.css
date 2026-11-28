@@ -420,6 +420,10 @@ svg{width:22px;height:22px;flex:none}
 .acct-out>svg{width:26px;height:26px;color:#1e3a8a;flex:none}
 .acct-out p{margin:0;flex:1;color:#334155;font-size:13.5px}
 .acct-out .btn{height:36px;font-size:14px;flex:none}
+.acct-out .acct-help{padding:4px 0 0;font-size:12.5px}
+.acct-out.warn p{color:#9a3412}
+.oib-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.oib-btns .btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
 .sync-st{font-size:12px;color:var(--muted);text-align:right;max-width:46%}
 .sync-st.ok{color:#15803d}.sync-st.busy{color:#2563eb}.sync-st.warn{color:#b45309}.sync-st.err{color:#dc2626}
 .team-tag{display:inline-flex;align-items:center;gap:3px;background:#e0ecff;color:#1e3a8a;border-radius:6px;padding:1px 6px;font-size:11.5px;font-weight:650;margin-right:6px;vertical-align:1px}

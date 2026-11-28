@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.6.0: 27 file) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.6.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -104,3 +104,9 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - Bộ lọc thêm mục **Người tạo**; file Excel thêm cột “Người tạo”.
 - Cần cài đặt máy chủ Firebase một lần: xem `HUONG-DAN-LAM-VIEC-NHOM.md` trong bộ cài làm việc nhóm.
   Chưa cài thì app chạy như bản cá nhân. File `firebase-config.js` chỉ tải lên GitHub một lần.
+
+## Có gì mới trong bản 2.6.1
+- **Mở link trong Zalo / Facebook / Messenger**: app tự nhận ra và hiện hướng dẫn **Mở bằng Chrome/Safari** (nút mở thẳng Chrome trên Android, nút Copy link) thay vì để trang đăng nhập trắng màn hình.
+- Bỏ cách đăng nhập "chuyển trang" (luôn lỗi khi app chạy trên GitHub Pages); dưới nút Đăng nhập có thêm **Không đăng nhập được?**.
+- Lỗi tải bản vẽ/ảnh từ máy chủ và lỗi đăng nhập được báo bằng câu dễ hiểu (VI/EN/ZH) kèm cách xử lý, không còn câu tiếng Anh kỹ thuật.
+- Lời mời gửi qua Zalo ghi rõ: copy link, mở bằng Chrome (Android) hoặc Safari (iPhone).

@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.6.1';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -2501,8 +2501,53 @@ async function renumber() {
 
 /* ======================= TEAM WORK (v2.6) ======================= */
 async function doSignIn() {
+  if (inAppBrowser()) return openInBrowserHelp(); // v2.6.1: Zalo, Facebook… – Google chặn đăng nhập, không thử nữa
   try { await Cloud.signIn(); }
-  catch (e) { if (!/popup-closed|cancelled-popup/.test(e.code || e.message || '')) modal({ title: t("Không đăng nhập được"), html: esc(e.message || e) }); }
+  catch (e) {
+    const c = e.code || '';
+    if (c === 'need-browser') return openInBrowserHelp();
+    if (/popup-closed|cancelled-popup/.test(c || e.message || '')) { toast(t("Đã đóng cửa sổ đăng nhập. Nếu cửa sổ bị trắng, bấm “Không đăng nhập được?”."), 5000); return; }
+    modal({ title: t("Không đăng nhập được"), html: esc(e.message || e) });
+  }
+}
+/** v2.6.1: đang chạy trong trình duyệt nhúng của app khác (Zalo, Facebook, Messenger…)? Trả về tên app, '' nếu là trình duyệt thật. */
+function inAppBrowser() {
+  const ua = navigator.userAgent || '';
+  const m = ua.match(/\b(Zalo|FBAN|FBAV|FB_IAB|FBIOS|Messenger|Instagram|Line\/|MicroMessenger|TikTok|musical_ly|BytedanceWebview|Telegram|GSA\/)/i);
+  if (m) {
+    const k = m[1].toLowerCase();
+    return k === 'zalo' ? 'Zalo' : /^fb|messenger/.test(k) ? 'Facebook / Messenger' : k === 'instagram' ? 'Instagram' : k === 'line/' ? 'LINE'
+      : k === 'micromessenger' ? 'WeChat' : k === 'telegram' ? 'Telegram' : k === 'gsa/' ? 'Google' : 'TikTok';
+  }
+  if (/Android/i.test(ua) && /; wv\)/.test(ua)) return t("ứng dụng khác");
+  if (isIOS() && !isStandalone() && /AppleWebKit/i.test(ua) && !/Safari\//i.test(ua)) return t("ứng dụng khác");
+  return '';
+}
+/** v2.6.1: hướng dẫn mở app bằng Chrome/Safari để đăng nhập (thay cho cách đăng nhập chuyển trang bị trắng màn hình) */
+async function openInBrowserHelp() {
+  const url = location.origin + location.pathname, ua = navigator.userAgent || '';
+  const ios = isIOS(), android = /Android/i.test(ua), app = inAppBrowser();
+  const intent = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end`;
+  const lead = app
+    ? t("Bạn đang mở app bên trong <b>{0}</b>. Google không cho đăng nhập trong trình duyệt của Zalo, Facebook, Messenger…", [esc(app)])
+    : t("Trình duyệt này không mở được cửa sổ đăng nhập Google.");
+  const how = ios && isStandalone()
+    ? t("Trên iPhone, app cài ở màn hình chính đôi khi không mở được cửa sổ đăng nhập. Bấm <b>Copy link</b>, mở <b>Safari</b>, dán link, đăng nhập và dùng dự án nhóm trong Safari.")
+    : ios ? t("<b>iPhone:</b> bấm nút <b>⋯</b> hoặc biểu tượng la bàn → <b>Mở bằng Safari</b>. Hoặc bấm <b>Copy link</b> rồi dán vào Safari.")
+    : android ? t("<b>Android:</b> bấm <b>Mở bằng Chrome</b>. Nếu không được: bấm <b>⋮</b> góc trên → <b>Mở bằng trình duyệt</b> (hoặc <b>Mở trong Chrome</b>); hoặc bấm <b>Copy link</b> rồi dán vào Chrome.")
+    : t("Hãy mở link dưới đây bằng Chrome, Edge hoặc Safari rồi đăng nhập lại.");
+  await modal({
+    title: t("Mở app bằng Chrome/Safari để đăng nhập"),
+    html: `<p>${lead}</p><p>${how}</p><pre class="invite" id="oibUrl">${esc(url)}</pre>
+      <div class="oib-btns">${android && !isStandalone() ? `<a class="btn primary" id="oibChrome" href="${esc(intent)}">${esc(t("Mở bằng Chrome"))}</a>` : ''}<button class="btn" id="oibCopy">${esc(t("Copy link"))}</button></div>`,
+    buttons: [{ label: t("Đóng"), value: false }],
+    onOpen: b => {
+      $('#oibCopy', b).onclick = async () => {
+        try { await navigator.clipboard.writeText(url); toast(t("Đã copy link")); }
+        catch { const r = document.createRange(); r.selectNodeContents($('#oibUrl', b)); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast(t("Bấm giữ vào link đã chọn để copy")); }
+      };
+    },
+  });
 }
 async function doSignOut() {
   const n = await Cloud.pending();
@@ -2517,8 +2562,11 @@ function renderAcct() {
   const u = Cloud.user; box.hidden = false;
   box.innerHTML = u
     ? `<div class="acct-in"><span class="av">${esc((u.name || u.email)[0].toUpperCase())}</span><div class="who"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div><span class="sync-st" id="homeSync"></span></div>`
-    : `<div class="acct-out"><svg><use href="#i-users"/></svg><p>${esc(t("Đăng nhập Google để làm việc nhóm: cùng đánh dấu trên một dự án, phân quyền thành viên, khôi phục phiên bản theo ngày."))}</p><button class="btn primary" id="acctIn">${esc(t("Đăng nhập"))}</button></div>`;
+    : inAppBrowser()
+      ? `<div class="acct-out warn"><svg><use href="#i-users"/></svg><p>${t("Bạn đang mở app trong <b>{0}</b>. Muốn đăng nhập làm việc nhóm, hãy mở app bằng <b>Chrome</b> (Android) hoặc <b>Safari</b> (iPhone).", [esc(inAppBrowser())])}</p><button class="btn primary" id="acctIn">${esc(t("Cách mở"))}</button></div>`
+      : `<div class="acct-out"><svg><use href="#i-users"/></svg><p>${esc(t("Đăng nhập Google để làm việc nhóm: cùng đánh dấu trên một dự án, phân quyền thành viên, khôi phục phiên bản theo ngày."))}<br><button class="link-btn acct-help" id="acctHelp">${esc(t("Không đăng nhập được?"))}</button></p><button class="btn primary" id="acctIn">${esc(t("Đăng nhập"))}</button></div>`;
   $('#acctIn') && ($('#acctIn').onclick = doSignIn);
+  $('#acctHelp') && ($('#acctHelp').onclick = openInBrowserHelp);
   renderSync();
 }
 let syncSeq = 0;
@@ -2639,7 +2687,7 @@ async function membersDialog() {
   let info; try { info = await Cloud.members(pid); } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return; }
   unbusy(); if (!info) return;
   const roleOpts = sel => Object.keys(ROLES).map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${esc(t(ROLES[r]))}</option>`).join('');
-  const invite = email => t("Mời anh/chị tham gia dự án “{0}” trên app Đánh dấu PDF.\n1. Mở {1} (nên cài app vào màn hình chính).\n2. Bấm Đăng nhập, chọn tài khoản Google {2}.\n3. Dự án sẽ hiện trong danh sách.", [S.project.name, location.origin + location.pathname, email]);
+  const invite = email => t("Mời anh/chị tham gia dự án “{0}” trên app Đánh dấu PDF.\n1. Copy link {1} rồi mở bằng Chrome (Android) hoặc Safari (iPhone). Không bấm mở ngay trong Zalo/Facebook vì Google chặn đăng nhập ở đó.\n2. Bấm Đăng nhập, chọn tài khoản Google {2}.\n3. Dự án sẽ hiện trong danh sách (nên cài app vào màn hình chính).", [S.project.name, location.origin + location.pathname, email]);
   const paint = box => {
     const rows = Object.entries(info.roles).sort((a, b) => (b[0] === info.ownerEmail) - (a[0] === info.ownerEmail) || a[0].localeCompare(b[0]));
     box.innerHTML = `<div class="mem-list">${rows.map(([e, r]) => `<div class="mem"><div class="who"><b>${esc(e)}</b><small>${e === info.ownerEmail ? esc(t("Người tạo dự án")) : ''}${e === me ? esc(t(" (tôi)")) : ''}</small></div>` +

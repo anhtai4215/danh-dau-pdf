@@ -22,6 +22,23 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => { const e = new Error(what + ' timeout'); e.code = 'unavailable'; rej(e); }, ms))]);
 const isNet = e => ['unavailable', 'deadline-exceeded', 'network-request-failed', 'retry-limit-exceeded', 'cancelled', 'unknown'].includes(e?.code) || /network|offline|fetch|timeout/i.test(e?.message || '');
+/* v2.6.1: mã lỗi Firebase → câu tiếng Việt dễ hiểu (câu tiếng Anh gốc vẫn ghi ở console, trong e.raw) */
+const friendlyMsgs = () => ({
+  'storage/retry-limit-exceeded': t("Không tải được file từ máy chủ (quá thời gian chờ). Kiểm tra mạng rồi thử lại. Nếu mạng vẫn tốt mà lần nào cũng lỗi, báo người quản trị app kiểm tra cài đặt CORS của kho lưu trữ (Bước 6 trong hướng dẫn làm việc nhóm)."),
+  'storage/object-not-found': t("File này chưa có trên máy chủ: người thêm bản vẽ/ảnh cần mở app khi có mạng để app gửi file lên. Thử lại sau ít phút."),
+  'storage/unauthorized': t("Tài khoản của bạn không có quyền với file này. Nhờ người quản lý dự án kiểm tra quyền thành viên."),
+  'storage/unauthenticated': t("Phiên đăng nhập đã hết hạn. Hãy đăng xuất rồi đăng nhập lại."),
+  'storage/quota-exceeded': t("Kho lưu trữ trên máy chủ đã vượt hạn mức. Báo người quản trị app."),
+  'storage/bucket-not-found': t("Chưa tạo kho lưu trữ (Storage) trên Firebase. Báo người quản trị app."),
+  'storage/no-default-bucket': t("Chưa tạo kho lưu trữ (Storage) trên Firebase. Báo người quản trị app."),
+  'auth/network-request-failed': t("Không có mạng hoặc mạng chập chờn. Kiểm tra kết nối rồi thử lại."),
+  'auth/unauthorized-domain': t("Địa chỉ app này chưa được phép đăng nhập. Báo người quản trị app thêm tên miền vào Firebase → Authentication → Settings → Authorized domains."),
+  'auth/too-many-requests': t("Thử đăng nhập quá nhiều lần. Đợi vài phút rồi thử lại."),
+  'auth/user-disabled': t("Tài khoản này đã bị khóa trên máy chủ."),
+  'permission-denied': t("Bạn không có quyền thực hiện thao tác này (có thể quyền vừa bị đổi hoặc bạn đã bị gỡ khỏi dự án)."),
+});
+const friendly = code => friendlyMsgs()[code]
+  || (/^storage\//.test(code) && code !== 'storage/canceled' ? t("Lỗi kho lưu trữ ({0}). Thử lại sau; nếu vẫn lỗi, chụp màn hình gửi người quản trị app.", [code]) : '');
 const isPerm = e => ['permission-denied', 'unauthorized', 'unauthenticated'].includes(e?.code);
 
 /* stable JSON → 32-bit FNV-1a: lets us skip writes that change nothing shared (page viewed, backup date…) */
@@ -567,7 +584,7 @@ async function firebaseAdapter(cfg) {
     F.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
     F.connectFirestoreEmulator(db, '127.0.0.1', 8080); F.connectStorageEmulator(st, '127.0.0.1', 9199);
   }
-  const E = e => { const c = String(e?.code || '').replace(/^(firestore|storage|auth)\//, ''); const x = new Error(e?.message || c); x.code = c === 'retry-limit-exceeded' ? 'unavailable' : c; return x; };
+  const E = e => { const raw = String(e?.code || ''), c = raw.replace(/^(firestore|storage|auth)\//, ''); const x = new Error(friendly(raw) || e?.message || c); x.code = c === 'retry-limit-exceeded' ? 'unavailable' : c; x.raw = e?.message; if (x.raw && x.raw !== x.message) console.warn(raw, x.raw); return x; };
   const wrap = f => async (...a) => { try { return await f(...a); } catch (e) { throw e?.code ? E(e) : e; } };
   const ms = v => v?.toMillis ? v.toMillis() : typeof v === 'number' ? v : 0;
   const out = s => { const d = s.data(); if (d) d.sv = ms(d.sv); return d; };
@@ -580,7 +597,15 @@ async function firebaseAdapter(cfg) {
       const pr = new F.GoogleAuthProvider(); pr.setCustomParameters({ prompt: 'select_account' });
       if (cfg.emulator && window.__pmTestUser) { const u = window.__pmTestUser; await F.signInWithCredential(auth, F.GoogleAuthProvider.credential(JSON.stringify({ sub: u.email, email: u.email, email_verified: true, name: u.name }))); return; }
       try { await F.signInWithPopup(auth, pr); }
-      catch (e) { if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported'].includes(e.code)) await F.signInWithRedirect(auth, pr); else throw e; }
+      catch (e) {
+        // v2.6.1: không chuyển sang signInWithRedirect nữa – app chạy ở GitHub Pages, khác tên miền với trang đăng nhập
+        // (firebaseapp.com) nên trình duyệt chặn bộ nhớ chéo → trang trắng / "missing initial state". Báo người dùng mở bằng Chrome/Safari.
+        if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported', 'auth/internal-error'].includes(e.code)) {
+          console.warn('popup', e.code, e.message);
+          const x = new Error(t("Trình duyệt này không mở được cửa sổ đăng nhập Google.")); x.code = 'need-browser'; throw x;
+        }
+        throw e;
+      }
     }),
     signOut: wrap(() => F.signOut(auth)),
     watchProjects: (email, cb, onErr) => F.onSnapshot(F.query(F.collection(db, 'projects'), F.where('members', 'array-contains', email)),
