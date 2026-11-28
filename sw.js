@@ -1,8 +1,8 @@
 /* Service worker: lưu toàn bộ app vào bộ nhớ đệm để chạy offline. Tăng VERSION khi cập nhật app. */
-const VERSION = 'pdfmark-v2.5.1';
+const VERSION = 'pdfmark-v2.6.0';
 const FONT_CACHE = 'pdfmark-fonts-1'; // big Chinese fonts: loaded on demand, kept across app updates
 const ASSETS = [
-  './', './index.html', './style.css', './app.js', './i18n.js', './manifest.webmanifest',
+  './', './index.html', './style.css', './app.js', './i18n.js', './sync.js', './firebase-config.js', './firebase.js', './manifest.webmanifest',
   './pdf.min.js', './pdf.worker.min.js', './pdf-lib.min.js', './fontkit.umd.min.js',
   './BeVietnamPro-Regular.ttf', './BeVietnamPro-Bold.ttf',
   './icon-192.png', './icon-512.png', './maskable-512.png', './apple-touch-icon.png',

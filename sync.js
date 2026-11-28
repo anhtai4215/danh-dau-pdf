@@ -1,0 +1,625 @@
+/* Làm việc nhóm (v2.6) – đồng bộ dự án qua Firebase.
+   - Đăng nhập bằng tài khoản Google; người quản lý mời thành viên bằng email, 4 mức quyền.
+   - Dữ liệu vẫn lưu đầy đủ trong máy (IndexedDB) để làm việc khi mất mạng; thay đổi chờ trong "hộp thư đi"
+     (outbox) và được gửi khi có mạng, thay đổi của người khác được nhận về tự động.
+   - Mã điểm do máy chủ cấp (giao dịch trên bộ đếm của dự án) nên không bao giờ trùng giữa các máy.
+   - Mỗi ngày có thay đổi, dự án được tự lưu một phiên bản; người quản lý khôi phục được cả dự án về một ngày. */
+import { t } from './i18n.js';
+
+export const ROLES = { manager: 'Quản lý', editor: 'Biên tập', contrib: 'Đóng góp', viewer: 'Chỉ xem' };
+export const ROLE_HINT = {
+  manager: 'Mời/xóa thành viên, khôi phục phiên bản, sửa mọi thứ',
+  editor: 'Thêm bản vẽ, tạo và sửa mọi điểm',
+  contrib: 'Tạo điểm, chỉ sửa điểm do mình tạo',
+  viewer: 'Chỉ xem và xuất báo cáo',
+};
+const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo'];
+const COLLS = ['drawings', 'markers', 'photos'];
+const KEEP_DAYS = 90, DAY = 864e5;
+const pad2 = n => String(n).padStart(2, '0');
+const isoDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => { const e = new Error(what + ' timeout'); e.code = 'unavailable'; rej(e); }, ms))]);
+const isNet = e => ['unavailable', 'deadline-exceeded', 'network-request-failed', 'retry-limit-exceeded', 'cancelled', 'unknown'].includes(e?.code) || /network|offline|fetch|timeout/i.test(e?.message || '');
+const isPerm = e => ['permission-denied', 'unauthorized', 'unauthenticated'].includes(e?.code);
+
+/* stable JSON → 32-bit FNV-1a: lets us skip writes that change nothing shared (page viewed, backup date…) */
+const stable = v => v === null || typeof v !== 'object' ? JSON.stringify(v ?? null) : Array.isArray(v) ? '[' + v.map(stable).join(',') + ']'
+  : '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+const hash = o => { const s = stable(o); let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const pick = (o, ks) => { const r = {}; ks.forEach(k => { r[k] = o?.[k] ?? ''; }); return r; };
+
+/* ---------- paths of files in Cloud Storage ---------- */
+const P = {
+  pdf: (pid, id) => `p/${pid}/d/${id}.pdf`, dthumb: (pid, id) => `p/${pid}/d/${id}_t.jpg`,
+  photo: (pid, id, rev) => `p/${pid}/ph/${id}_${rev}.jpg`, pthumb: (pid, id, rev) => `p/${pid}/ph/${id}_${rev}_t.jpg`,
+  orig: (pid, id) => `p/${pid}/ph/${id}_o.jpg`, snap: (pid, id) => `p/${pid}/snap/${id}.json`,
+};
+
+/* ---------- local record ⇄ cloud document ---------- */
+function toRemote(store, r) {
+  if (store === 'drawings') return { name: r.name, pages: r.pages, created: r.created, updated: r.updated, by: r.by || '', pdf: P.pdf(r.projectId, r.id), thumb: P.dthumb(r.projectId, r.id) };
+  if (store === 'photos') {
+    const rev = r.rev || '1';
+    return { markerId: r.markerId, w: r.w || 0, h: r.h || 0, name: r.name || '', created: r.created || 0, cap: r.cap || '', by: r.by || '', rev,
+      blob: P.photo(r.projectId, r.id, rev), thumb: P.pthumb(r.projectId, r.id, rev), orig: r.orig ? P.orig(r.projectId, r.id) : null };
+  }
+  if (store === 'markers') {
+    const o = {};
+    for (const k in r) if (!/^_|^(id|projectId)$/.test(k) && r[k] !== undefined) o[k] = r[k];
+    o.photoIds = r.photoIds || []; o.extra = r.extra || {}; o.n = r.n ?? null;
+    return o;
+  }
+  return null;
+}
+const strip = d => { const o = { ...d }; delete o.sv; delete o.deleted; delete o.deletedBy; return o; };
+function fromRemote(store, pid, id, d, local) {
+  if (store === 'markers') { const r = { ...strip(d), id, projectId: pid }; r.photoIds = r.photoIds || []; r.extra = r.extra || {}; return r; }
+  if (store === 'drawings') return { id, projectId: pid, name: d.name, pages: d.pages, created: d.created, updated: d.updated, by: d.by || '',
+    lastPage: local?.lastPage || 1, thumb: local?.thumb || null, _up: true };
+  if (store === 'photos') {
+    const r = { ...(local || {}), id, projectId: pid, markerId: d.markerId, w: d.w, h: d.h, name: d.name, created: d.created, cap: d.cap || '', by: d.by || '',
+      rev: d.rev, _up: d.rev, _origPath: d.orig || null };
+    if (!local) { r.blob = null; r.thumb = null; }
+    if (d.orig) r._upO = true; else { delete r.orig; delete r._upO; }
+    return r;
+  }
+}
+
+/* =================================================================== */
+const C = {
+  enabled: false, A: null, user: null, H: {}, raw: null,
+  pids: new Set(), roles: new Map(), watch: new Map(), caught: new Map(),
+  gone: new Set(), flushing: false, flushTimer: null, backoff: 0, lastErr: '', dlBusy: false, projUnsub: null, started: false, waiters: [],
+};
+export const Cloud = {
+  /** deps: { raw: {get, put, del, all, byIdx}, hooks: {onRemote, onProjects, onGone, onStatus, toast} } */
+  async init(deps) {
+    C.raw = deps.raw; C.H = deps.hooks;
+    let cfg = null;
+    try { cfg = (await import('./firebase-config.js')).default; } catch {}
+    if (!(cfg && cfg.apiKey && cfg.projectId)) { C.H.onStatus?.(); return false; }
+    C.enabled = true;
+    for (const p of await C.raw.all('projects')) if (p.cloud) { C.pids.add(p.id); C.roles.set(p.id, p.role); }
+    try { C.A = await firebaseAdapter(cfg); }
+    catch (e) { console.warn('cloud init', e); C.enabled = false; C.lastErr = e.message; C.H.onStatus?.(); return false; }
+    C.A.onAuth(u => onUser(u));
+    window.addEventListener('online', () => { C.backoff = 0; restartWatches(); schedule(300); fetchNeeds(); C.H.onStatus?.(); });
+    window.addEventListener('offline', () => C.H.onStatus?.());
+    setInterval(() => { C.pids.forEach(pid => autoSnap(pid).catch(e => console.warn('autosnap', e))); }, 30 * 60e3);
+    C.H.onStatus?.();
+    return true;
+  },
+  get enabled() { return C.enabled; },
+  get user() { return C.user; },
+  isCloud: pid => C.pids.has(pid),
+  /** a team project just removed from this phone: late writes from open screens must not bring it back */
+  isGone: pid => C.gone.has(pid),
+  role: pid => C.pids.has(pid) ? (C.roles.get(pid) || 'viewer') : null,
+  /** may this user create marks / edit drawings / edit this mark? (local projects: always) */
+  canCreate: pid => !C.pids.has(pid) || ['manager', 'editor', 'contrib'].includes(C.roles.get(pid)),
+  canManageDwg: pid => !C.pids.has(pid) || ['manager', 'editor'].includes(C.roles.get(pid)),
+  canEditMark(m) {
+    if (!C.pids.has(m.projectId)) return true;
+    const r = C.roles.get(m.projectId);
+    return r === 'manager' || r === 'editor' || (r === 'contrib' && !!C.user && (m.by || '') === C.user.email);
+  },
+  isManager: pid => C.pids.has(pid) && C.roles.get(pid) === 'manager',
+  async signIn() { if (!C.A) throw new Error(t("Chưa cài đặt máy chủ Firebase")); await C.A.signIn(); },
+  async signOut() { await C.A?.signOut(); },
+  /** called by the app after every local write of a synced store */
+  local(store, rec, op) {
+    if (!C.enabled || !rec) return;
+    if (store === 'projects') { if (rec.cloud && op !== 'del') queue('projects', rec.id, rec.id, false); return; }
+    if (!COLLS.includes(store) || !C.pids.has(rec.projectId)) return;
+    if (op !== 'del' && rec._sh && rec._sh === hash(toRemote(store, rec)) && !(store === 'markers' && rec.n == null)) return;
+    queue(store, rec.id, rec.projectId, op === 'del', op === 'del' ? { by: rec.by || '', drawingId: rec.drawingId, markerId: rec.markerId } : null);
+  },
+  pending: async pid => (await C.raw.all('outbox')).filter(o => !pid || o.pid === pid).length,
+  status() {
+    if (!C.enabled) return { state: 'off' };
+    if (!C.user) return { state: 'signedout' };
+    if (!navigator.onLine) return { state: 'offline' };
+    if (C.lastErr) return { state: 'error', msg: C.lastErr };
+    return { state: C.flushing ? 'syncing' : 'ok' };
+  },
+  flush: () => schedule(0),
+  shareProject, deleteProject, setMember, members, listSnapshots, makeSnapshot: (pid) => makeSnapshot(pid, 'manual'), restoreSnapshot,
+  fetchPdf, ensurePhotos, numberedMax,
+  setCounters: (pid, cnt) => C.A.updateProject(pid, () => ({ cnt })),
+  /** wait until pushes for a project are done (used before restoring) */
+  async settle(pid, ms = 15000) { const end = Date.now() + ms; schedule(0); while (Date.now() < end) { if (!(await Cloud.pending(pid)) && !C.flushing) return true; await sleep(400); } return false; },
+};
+window.__pmCloud = Cloud;
+
+/* ---------- account ---------- */
+async function onUser(u) {
+  const prev = C.user?.email;
+  C.user = u;
+  if (u) {
+    // projects of another account that was signed in on this phone before: not ours to keep
+    for (const p of await C.raw.all('projects')) if (p.cloud && p.acct && p.acct !== u.email) await removeLocal(p.id);
+    if (prev !== u.email) startProjects();
+  } else {
+    C.projUnsub?.(); C.projUnsub = null; stopWatches();
+    if (prev) for (const p of await C.raw.all('projects')) if (p.cloud) await removeLocal(p.id); // explicit sign-out
+  }
+  C.H.onStatus?.(); C.H.onProjects?.();
+}
+function startProjects() {
+  C.projUnsub?.();
+  C.projUnsub = C.A.watchProjects(C.user.email, ch => onProjectDocs(ch).catch(e => console.warn(e)), e => { console.warn('watchProjects', e); C.lastErr = e.message; C.H.onStatus?.(); });
+}
+async function onProjectDocs(changes) {
+  const me = C.user?.email; if (!me) return;
+  const touched = [];
+  for (const { id, data } of changes) {
+    if (!data || data.deleted || !data.roles?.[me]) { if (C.pids.has(id) || await C.raw.get('projects', id)) { await removeLocal(id); C.H.onGone?.(id, data?.deleted ? 'deleted' : 'removed'); } continue; }
+    const local = await C.raw.get('projects', id);
+    const pendingP = (await C.raw.get('outbox', 'projects/' + id)) != null;
+    const rec = { rp: {}, seq: 1, created: data.created || Date.now(), updated: data.updated || Date.now(), ...(local || {}), id, cloud: true, acct: me,
+      role: data.roles[me], ownerEmail: data.ownerEmail, roles: data.roles, cnt: data.cnt || {}, reported: !!data.reported || !!local?.reported, snapAt: data.snapAt || 0 };
+    if (!pendingP) Object.assign(rec, pick(data, SHARED_P));
+    rec.seq = Math.max(local?.seq || 1, data.seq || 1);
+    rec._sh = hash(pick(rec, SHARED_P));
+    await C.raw.put('projects', rec);
+    const isNew = !C.pids.has(id);
+    C.pids.add(id); C.roles.set(id, rec.role); C.gone.delete(id);
+    if (isNew || !C.watch.has(id)) startWatch(id);
+    touched.push(id);
+  }
+  if (touched.length) C.H.onProjects?.(touched);
+}
+async function removeLocal(pid) {
+  C.gone.add(pid); stopWatch(pid); C.pids.delete(pid); C.roles.delete(pid);
+  for (const o of await C.raw.all('outbox')) if (o.pid === pid) await C.raw.del('outbox', o.k);
+  for (const c of COLLS) await C.raw.del('sync', pid + ':' + c);
+  for (const d of await C.raw.byIdx('drawings', 'projectId', pid)) { await C.raw.del('pdfs', d.id); await C.raw.del('drawings', d.id); }
+  for (const m of await C.raw.byIdx('markers', 'projectId', pid)) await C.raw.del('markers', m.id);
+  for (const ph of await C.raw.byIdx('photos', 'projectId', pid)) await C.raw.del('photos', ph.id);
+  for (const r of await C.raw.byIdx('reports', 'projectId', pid)) await C.raw.del('reports', r.id);
+  await C.raw.del('projects', pid);
+}
+
+/* ---------- receiving changes ---------- */
+function startWatch(pid) {
+  stopWatch(pid);
+  if (!C.user) return;
+  const subs = []; C.watch.set(pid, subs); const cs = new Set(); cs.t0 = Date.now(); C.caught.set(pid, cs);
+  for (const coll of COLLS) {
+    (async () => {
+      const cur = (await C.raw.get('sync', pid + ':' + coll))?.since || 0;
+      if (C.watch.get(pid) !== subs) return;
+      subs.push(C.A.watch(pid, coll, Math.max(0, cur - 120e3), (docs, fromServer) => applyRemote(pid, coll, docs, fromServer).catch(e => console.warn('apply', e)),
+        e => { console.warn('watch', pid, coll, e.code); if (isPerm(e)) { checkAccess(pid); return; } C.lastErr = e.message; C.H.onStatus?.(); }));
+    })();
+  }
+}
+/** listening was refused: removed from the project (or it was deleted) – confirm with the server, then clear it from this phone */
+async function checkAccess(pid) {
+  if (!C.pids.has(pid) || checkAccess.busy?.has(pid)) return;
+  (checkAccess.busy ||= new Set()).add(pid);
+  try {
+    let d = null, gone = false;
+    try { d = await C.A.get(pid); gone = !d || d.deleted || !d.roles?.[C.user?.email]; } catch (e) { gone = isPerm(e); }
+    if (gone) { await removeLocal(pid); C.H.onGone?.(pid, d?.deleted ? 'deleted' : 'removed'); }
+    else if (d) await onProjectDocs([{ id: pid, data: d }]);
+  } finally { checkAccess.busy.delete(pid); }
+}
+function stopWatch(pid) { (C.watch.get(pid) || []).forEach(u => { try { u(); } catch {} }); C.watch.delete(pid); C.caught.delete(pid); }
+function stopWatches() { [...C.watch.keys()].forEach(stopWatch); }
+function restartWatches() { if (!C.user) return; [...C.pids].forEach(startWatch); }
+async function applyRemote(pid, coll, docs, fromServer) {
+  if (!C.pids.has(pid)) return;
+  const recs = [], dels = [];
+  let maxSv = (await C.raw.get('sync', pid + ':' + coll))?.since || 0;
+  for (const { id, data } of docs) {
+    maxSv = Math.max(maxSv, data.sv || 0);
+    if (await C.raw.get('outbox', coll + '/' + id)) continue; // our own unsent change wins; it is sent next
+    const local = await C.raw.get(coll, id);
+    if (data.deleted) {
+      if (local) { await C.raw.del(coll, id); if (coll === 'drawings') await C.raw.del('pdfs', id); dels.push(id); }
+      continue;
+    }
+    const rec = fromRemote(coll, pid, id, data, local);
+    rec._sh = hash(toRemote(coll, rec));
+    if (local && hash(toRemote(coll, local)) === rec._sh && (coll !== 'photos' || local.rev === rec.rev)) { if (local._sh !== rec._sh) { local._sh = rec._sh; await C.raw.put(coll, local); } continue; }
+    await C.raw.put(coll, rec); recs.push(rec);
+  }
+  await C.raw.put('sync', { id: pid + ':' + coll, since: maxSv });
+  if (recs.length || dels.length) C.H.onRemote?.(pid, coll, recs, dels);
+  if (fromServer) {
+    const s = C.caught.get(pid); if (s) { s.add(coll); if (s.size === COLLS.length && !s.done) { s.done = true; onCaughtUp(pid); } }
+  }
+  if (recs.length) fetchNeeds();
+}
+async function onCaughtUp(pid) {
+  try { await autoSnap(pid); } catch (e) { console.warn('autosnap', e); }
+  schedule(200);
+  C.waiters = C.waiters.filter(w => { if (w.pid === pid) { w.res(); return false; } return true; });
+}
+
+/* ---------- sending changes (outbox) ---------- */
+async function queue(store, id, pid, del, info) {
+  await C.raw.put('outbox', { k: store + '/' + id, store, id, pid, del: !!del, info: info || null, ts: Date.now() + Math.random() });
+  schedule(700); C.H.onStatus?.();
+}
+function schedule(ms) { clearTimeout(C.flushTimer); C.flushTimer = setTimeout(flush, ms); }
+const ORDER = { projects: 0, drawings: 1, photos: 2, markers: 3 };
+async function flush() {
+  if (C.flushing || !C.user || !navigator.onLine) return;
+  // wait until each project has caught up with the server once (so the daily version is taken before our own changes)
+  C.flushing = true; C.H.onStatus?.();
+  let retry = false;
+  try {
+    const items = (await C.raw.all('outbox')).sort((a, b) => ORDER[a.store] - ORDER[b.store] || a.ts - b.ts);
+    for (const it of items) {
+      if (!C.pids.has(it.pid)) { await C.raw.del('outbox', it.k); continue; }
+      const cs = C.caught.get(it.pid); if (cs && !cs.done && Date.now() - cs.t0 < 20e3) { retry = true; continue; }
+      try {
+        await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k);
+        const now = await C.raw.get('outbox', it.k); if (now && now.ts === it.ts) await C.raw.del('outbox', it.k);
+        C.lastErr = ''; C.backoff = 0;
+      } catch (e) {
+        if (isPerm(e)) { await C.raw.del('outbox', it.k); await revert(it); C.H.toast?.(t("Không có quyền sửa nội dung này – đã lấy lại bản trên máy chủ")); }
+        else if (isNet(e)) { retry = true; break; }
+        else { console.warn('push', it.k, e); C.lastErr = e.message || String(e); retry = true; }
+      }
+    }
+    // a project that never had a version (just shared): keep the first one as soon as its data is on the server
+    for (const pid of new Set(items.map(i => i.pid))) if (C.pids.has(pid) && !(await Cloud.pending(pid))) {
+      const p = await C.raw.get('projects', pid); if (p && !p.snapAt) autoSnap(pid, true).catch(e => console.warn('autosnap', e));
+    }
+  } finally {
+    C.flushing = false; C.H.onStatus?.();
+    if (retry) { C.backoff = Math.min(60e3, (C.backoff || 2e3) * 2); schedule(C.backoff); }
+  }
+}
+async function pushOne(it) {
+  const { store, id, pid } = it, me = C.user;
+  if (store === 'projects') return pushProject(pid);
+  if (it.del) {
+    const base = { deleted: true, deletedBy: me.email, updated: Date.now(), by: it.info?.by || '' };
+    if (store === 'markers') base.drawingId = it.info?.drawingId || '';
+    if (store === 'photos') base.markerId = it.info?.markerId || '';
+    return C.A.set(pid, store, id, base);
+  }
+  const rec = await C.raw.get(store, id); if (!rec) return;
+  if (store === 'drawings') {
+    if (!rec._up) {
+      const pdf = await C.raw.get('pdfs', id); if (!pdf?.blob) throw Object.assign(new Error('pdf missing'), { code: 'local' });
+      await C.A.put(P.pdf(pid, id), pdf.blob);
+      if (rec.thumb) await C.A.put(P.dthumb(pid, id), rec.thumb);
+    }
+    if (!rec.by) rec.by = me.email;
+    const data = toRemote('drawings', rec);
+    await C.A.set(pid, 'drawings', id, data);
+    return patchLocal('drawings', id, { _up: true, by: rec.by, _sh: hash(data) });
+  }
+  if (store === 'photos') {
+    if (!rec.rev) { rec.rev = '1'; rec._have = '1'; }
+    if (rec._up !== rec.rev) {
+      if (rec._have !== rec.rev && rec._have != null) return; // file of this version not on this phone: someone else's, already uploaded
+      if (!rec.blob) return;
+      await C.A.put(P.photo(pid, id, rec.rev), rec.blob);
+      if (rec.thumb) await C.A.put(P.pthumb(pid, id, rec.rev), rec.thumb);
+    }
+    if (rec.orig && !rec._upO) await C.A.put(P.orig(pid, id), rec.orig);
+    if (!rec.by) rec.by = me.email;
+    const data = toRemote('photos', rec);
+    await C.A.set(pid, 'photos', id, data);
+    return patchLocal('photos', id, { rev: rec.rev, _have: rec._have ?? rec.rev, _up: rec.rev, _upO: !!rec.orig, by: rec.by, _sh: hash(data) });
+  }
+  if (store === 'markers') {
+    if (!rec.by) { rec.by = me.email; rec.byName = me.name; }
+    const data = toRemote('markers', rec);
+    data.eby = me.email;
+    if (rec.n == null) {
+      const n = await C.A.numberMarker(pid, id, data);
+      const patch = { n, by: rec.by, byName: rec.byName }; patch._sh = hash({ ...data, n });
+      await patchLocal('markers', id, patch);
+      C.H.onRemote?.(pid, 'markers', [await C.raw.get('markers', id)], [], true);
+      return;
+    }
+    await C.A.set(pid, 'markers', id, data);
+    return patchLocal('markers', id, { by: rec.by, byName: rec.byName, _sh: hash(data) });
+  }
+}
+async function pushProject(pid) {
+  const rec = await C.raw.get('projects', pid); if (!rec?.cloud) return;
+  const role = C.roles.get(pid);
+  const res = await C.A.updateProject(pid, srv => {
+    const patch = {};
+    if (role === 'manager' || role === 'editor') for (const k of SHARED_P) if ((rec[k] ?? '') !== (srv[k] ?? '')) patch[k] = rec[k] ?? '';
+    if ((rec.seq || 1) > (srv.seq || 1)) patch.seq = rec.seq;
+    if (rec.reported && !srv.reported) patch.reported = true;
+    if (Object.keys(patch).length) patch.updated = Date.now();
+    return Object.keys(patch).length ? patch : null;
+  });
+  await patchLocal('projects', pid, { seq: Math.max(rec.seq || 1, res.data.seq || 1), _sh: hash(pick(rec, SHARED_P)) });
+}
+/** write some fields into the local record (and the object the app holds in memory) without queueing a push */
+async function patchLocal(store, id, patch) {
+  const r = await C.raw.get(store, id); if (!r) return;
+  Object.assign(r, patch); await C.raw.put(store, r);
+  C.H.patch?.(store, id, patch);
+}
+async function revert(it) {
+  try {
+    if (it.store === 'projects') { const d = await C.A.get(it.pid); if (d) await onProjectDocs([{ id: it.pid, data: d }]); return; }
+    const d = await C.A.get(it.pid, it.store, it.id);
+    if (d) await applyRemote(it.pid, it.store, [{ id: it.id, data: d }], false);
+    else { await C.raw.del(it.store, it.id); C.H.onRemote?.(it.pid, it.store, [], [it.id]); }
+  } catch (e) { console.warn('revert', e); }
+}
+
+/* ---------- downloading files (drawings, photos) ---------- */
+async function fetchNeeds() {
+  if (C.dlBusy || !C.user || !navigator.onLine) return;
+  C.dlBusy = true;
+  try {
+    for (let pass = 0; pass < 3; pass++) {
+      const jobs = [];
+      for (const pid of C.pids) {
+        for (const d of await C.raw.byIdx('drawings', 'projectId', pid)) {
+          if (!d._up) continue;
+          if (pass === 0 && !d.thumb) jobs.push(() => dlDrawingThumb(pid, d.id));
+          if (pass === 1 && !(await C.raw.get('pdfs', d.id))) jobs.push(() => fetchPdf(d.id, pid).catch(() => {}));
+        }
+        for (const ph of await C.raw.byIdx('photos', 'projectId', pid)) {
+          if (!ph._up || ph._up !== ph.rev) continue;
+          if (pass === 0 && ph._have !== ph.rev) jobs.push(() => dlPhoto(pid, ph.id, ph.rev, true));
+          if (pass === 2 && ph._origPath && !ph.orig) jobs.push(() => dlOrig(pid, ph.id));
+        }
+      }
+      await pool(jobs, 3);
+    }
+  } finally { C.dlBusy = false; }
+}
+async function pool(jobs, n) { let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < jobs.length && navigator.onLine) { const j = jobs[i++]; try { await j(); } catch (e) { console.warn('dl', e); } } })); }
+async function dlDrawingThumb(pid, id) {
+  const b = await C.A.fetch(P.dthumb(pid, id)).catch(() => null); if (!b) return;
+  const r = await C.raw.get('drawings', id); if (!r) return;
+  r.thumb = b; await C.raw.put('drawings', r); C.H.onRemote?.(pid, 'drawings', [r], []);
+}
+const pdfWait = new Map();
+/** the PDF of a drawing, downloading it if it is not on this phone yet */
+async function fetchPdf(id, pid) {
+  const have = await C.raw.get('pdfs', id); if (have?.blob) return have.blob;
+  if (pdfWait.has(id)) return pdfWait.get(id);
+  const p = (async () => {
+    const d = await C.raw.get('drawings', id); pid = pid || d?.projectId;
+    if (!pid || !C.pids.has(pid)) throw new Error(t("Không tìm thấy dữ liệu bản vẽ"));
+    if (!navigator.onLine) throw new Error(t("Bản vẽ chưa được tải về máy này – cần có mạng để tải lần đầu"));
+    const b = await C.A.fetch(P.pdf(pid, id));
+    await C.raw.put('pdfs', { id, blob: b.type === 'application/pdf' ? b : new Blob([b], { type: 'application/pdf' }) });
+    return b;
+  })().finally(() => pdfWait.delete(id));
+  pdfWait.set(id, p); return p;
+}
+async function dlPhoto(pid, id, rev, full) {
+  const th = await C.A.fetch(P.pthumb(pid, id, rev)).catch(() => null);
+  const big = full ? await C.A.fetch(P.photo(pid, id, rev)).catch(() => null) : null;
+  if (!th && !big) return false;
+  const r = await C.raw.get('photos', id); if (!r || r.rev !== rev) return false;
+  if (th) r.thumb = th;
+  if (big) { r.blob = big; r._have = rev; }
+  await C.raw.put('photos', r); C.H.onRemote?.(pid, 'photos', [r], []);
+  return !!big;
+}
+async function dlOrig(pid, id) {
+  const b = await C.A.fetch(P.orig(pid, id)).catch(() => null); if (!b) return;
+  const r = await C.raw.get('photos', id); if (!r || !r._origPath) return;
+  r.orig = b; await C.raw.put('photos', r);
+}
+/** make sure the full photos are on this phone (before a report / ZIP). Returns how many are still missing. */
+async function ensurePhotos(pid, ids) {
+  if (!C.pids.has(pid)) return 0;
+  let miss = 0;
+  const jobs = [];
+  for (const id of ids) {
+    const r = await C.raw.get('photos', id);
+    if (!r || (r.blob && (r._have === r.rev || r._have == null))) continue;
+    if (!navigator.onLine || !C.user) { miss++; continue; }
+    jobs.push(async () => { if (!(await dlPhoto(pid, id, r.rev, true))) miss++; });
+  }
+  await pool(jobs, 4);
+  return miss;
+}
+
+/* ---------- projects: share, members, delete ---------- */
+async function shareProject(pid, onStep) {
+  const me = C.user; if (!me) throw new Error(t("Hãy đăng nhập Google trước"));
+  if (!navigator.onLine) throw new Error(t("Cần có mạng để chia sẻ dự án"));
+  const p = await C.raw.get('projects', pid);
+  const dws = await C.raw.byIdx('drawings', 'projectId', pid), mks = await C.raw.byIdx('markers', 'projectId', pid), phs = await C.raw.byIdx('photos', 'projectId', pid);
+  const cnt = {}; mks.forEach(m => { cnt[m.cat] = Math.max(cnt[m.cat] || 0, m.n || 0); });
+  const now = Date.now();
+  await C.A.createProject(pid, { ...pick(p, SHARED_P), seq: p.seq || 1, ownerEmail: me.email, roles: { [me.email]: 'manager' }, members: [me.email],
+    cnt, reported: false, snapAt: 0, created: p.created || now, updated: now });
+  for (const m of mks) if (!m.by) { m.by = me.email; m.byName = me.name; await C.raw.put('markers', m); }
+  for (const ph of phs) if (!ph.rev) { ph.rev = '1'; ph._have = '1'; await C.raw.put('photos', ph); }
+  Object.assign(p, { cloud: true, acct: me.email, role: 'manager', ownerEmail: me.email, roles: { [me.email]: 'manager' }, cnt, _sh: hash(pick(p, SHARED_P)) });
+  await C.raw.put('projects', p);
+  C.pids.add(pid); C.roles.set(pid, 'manager');
+  let ts = Date.now();
+  for (const [store, list] of [['drawings', dws], ['photos', phs], ['markers', mks]])
+    for (const r of list) await C.raw.put('outbox', { k: store + '/' + r.id, store, id: r.id, pid, del: false, ts: ts++ });
+  startWatch(pid);
+  schedule(100);
+  onStep?.();
+  return p;
+}
+async function members(pid) { const d = await C.A.get(pid); return d ? { roles: d.roles || {}, ownerEmail: d.ownerEmail } : null; }
+async function setMember(pid, email, role) {
+  email = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error(t("Email không hợp lệ"));
+  const res = await C.A.updateProject(pid, srv => {
+    if (email === srv.ownerEmail) throw new Error(t("Không đổi được quyền của người tạo dự án"));
+    const roles = { ...(srv.roles || {}) };
+    if (role) roles[email] = role; else delete roles[email];
+    return { roles, members: Object.keys(roles) };
+  });
+  await onProjectDocs([{ id: pid, data: res.data }]);
+  return res.data.roles;
+}
+async function deleteProject(pid) {
+  const d = await C.A.get(pid);
+  if (d && d.ownerEmail !== C.user?.email) throw new Error(t("Chỉ người tạo dự án mới xóa được dự án nhóm"));
+  if (d) await C.A.updateProject(pid, () => ({ deleted: true, updated: Date.now() }));
+  await removeLocal(pid);
+}
+function numberedMax(pid) { return C.raw.get('projects', pid).then(p => p?.cnt || {}); }
+
+/* ---------- versions (snapshots) ---------- */
+const canWrite = pid => ['manager', 'editor', 'contrib'].includes(C.roles.get(pid));
+async function gz(str) {
+  if (!window.CompressionStream) return { blob: new Blob([str], { type: 'application/json' }), gz: false };
+  const s = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+  return { blob: new Blob([await new Response(s).arrayBuffer()], { type: 'application/gzip' }), gz: true };
+}
+async function ungz(blob, isGz) {
+  if (!isGz) return blob.text();
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+/** Copy the project as it is on the server now into a version file. */
+async function makeSnapshot(pid, reason, claimed) {
+  if (!C.user || !canWrite(pid)) throw new Error(t("Không có quyền lưu phiên bản"));
+  if (!navigator.onLine) throw new Error(t("Cần có mạng để lưu phiên bản"));
+  const [proj, dws, mks, phs] = await Promise.all([C.A.get(pid), C.A.list(pid, 'drawings'), C.A.list(pid, 'markers'), C.A.list(pid, 'photos')]);
+  if (!proj) throw new Error(t("Không tìm thấy dự án trên máy chủ"));
+  const alive = l => l.filter(x => !x.data.deleted).map(x => ({ id: x.id, data: strip(x.data) }));
+  const asOf = Math.max(0, ...[...dws, ...mks, ...phs].map(x => x.data.updated || 0));
+  const body = { v: 1, at: Date.now(), project: { ...pick(proj, SHARED_P), seq: proj.seq || 1, cnt: proj.cnt || {} },
+    drawings: alive(dws), markers: alive(mks), photos: alive(phs) };
+  const id = isoDay(Date.now()).replace(/-/g, '') + '-' + rid();
+  const { blob, gz: isGz } = await gz(JSON.stringify(body));
+  await C.A.put(P.snap(pid, id), blob);
+  const meta = { at: Date.now(), asOf, by: C.user.email, byName: C.user.name, reason, gz: isGz, size: blob.size,
+    n: { d: body.drawings.length, m: body.markers.length, p: body.photos.length } };
+  await C.A.set(pid, 'snapshots', id, meta);
+  if (!claimed) await C.A.updateProject(pid, () => ({ snapAt: Date.now() })).catch(() => {});
+  await patchLocal('projects', pid, { snapAt: Date.now() });
+  return { id, ...meta };
+}
+/** First time anyone opens the project on a new day (and something changed since the last version): keep a version. */
+async function autoSnap(pid, first) {
+  if (!C.user || !navigator.onLine || !canWrite(pid)) return;
+  const p = await C.raw.get('projects', pid); if (!p) return;
+  const today = isoDay(Date.now());
+  if (p.snapAt && isoDay(p.snapAt) === today) return;
+  let last = 0; for (const c of COLLS) last = Math.max(last, (await C.raw.get('sync', pid + ':' + c))?.since || 0);
+  if (!first && (!last || last <= (p.snapAt || 0))) return;
+  const res = await C.A.updateProject(pid, srv => (srv.snapAt && isoDay(srv.snapAt) === today) ? null : { snapAt: Date.now() });
+  if (!res.changed) { await patchLocal('projects', pid, { snapAt: res.data.snapAt }); return; }
+  await makeSnapshot(pid, 'auto', true);
+  if (C.roles.get(pid) === 'manager') pruneSnapshots(pid).catch(e => console.warn('prune', e));
+}
+async function listSnapshots(pid) {
+  const l = await C.A.list(pid, 'snapshots');
+  return l.map(x => ({ id: x.id, ...x.data })).sort((a, b) => b.at - a.at);
+}
+async function pruneSnapshots(pid) {
+  const l = await listSnapshots(pid), limit = Date.now() - KEEP_DAYS * DAY;
+  for (const s of l.slice(1)) if (s.at < limit) { await C.A.remove(P.snap(pid, s.id)); await C.A.del(pid, 'snapshots', s.id); }
+}
+/** Put the whole project back to a version. A version of the current state is kept first, so this can be undone. */
+async function restoreSnapshot(pid, snapId, onStep) {
+  if (C.roles.get(pid) !== 'manager') throw new Error(t("Chỉ người quản lý được khôi phục phiên bản"));
+  if (!navigator.onLine) throw new Error(t("Cần có mạng để khôi phục phiên bản"));
+  if (!(await Cloud.settle(pid))) throw new Error(t("Còn thay đổi chưa gửi được lên máy chủ – hãy thử lại khi mạng ổn định"));
+  const meta = await C.A.get(pid, 'snapshots', snapId); if (!meta) throw new Error(t("Không tìm thấy phiên bản"));
+  onStep?.(t("Đang đọc phiên bản…"));
+  const body = JSON.parse(await ungz(await C.A.fetch(P.snap(pid, snapId)), meta.gz));
+  onStep?.(t("Đang lưu lại bản hiện tại…"));
+  const before = await makeSnapshot(pid, 'before-restore');
+  onStep?.(t("Đang khôi phục…"));
+  const now = Date.now(), me = C.user.email, ops = [];
+  for (const coll of COLLS) {
+    const cur = new Map((await C.A.list(pid, coll)).map(x => [x.id, x.data]));
+    const want = new Map(body[coll].map(x => [x.id, x.data]));
+    for (const [id, d] of cur) if (!d.deleted && !want.has(id)) ops.push({ coll, id, data: { ...strip(d), deleted: true, deletedBy: me, updated: now } });
+    for (const [id, d] of want) {
+      const c = cur.get(id);
+      if (c && !c.deleted && stable(strip(c)) === stable(d)) continue;
+      ops.push({ coll, id, data: { ...d, updated: now, eby: me } });
+    }
+  }
+  await C.A.batch(pid, ops);
+  const maxN = {}; body.markers.forEach(x => { maxN[x.data.cat] = Math.max(maxN[x.data.cat] || 0, x.data.n || 0); });
+  await C.A.updateProject(pid, srv => {
+    const cnt = { ...(srv.cnt || {}) }; for (const c in maxN) cnt[c] = Math.max(cnt[c] || 0, maxN[c]);
+    return { ...pick(body.project, SHARED_P), cnt, updated: now };
+  });
+  return { changed: ops.length, before };
+}
+
+/* =================================================================== */
+/* Firebase adapter – the only part that talks to Google. Loaded only when firebase-config.js is filled in. */
+async function firebaseAdapter(cfg) {
+  const F = await import('./firebase.js');
+  const app = F.initializeApp(cfg);
+  const auth = F.initializeAuth(app, { persistence: [F.indexedDBLocalPersistence, F.browserLocalPersistence], popupRedirectResolver: F.browserPopupRedirectResolver });
+  const db = F.initializeFirestore(app, { localCache: F.memoryLocalCache(), ignoreUndefinedProperties: true });
+  const st = F.getStorage(app); st.maxUploadRetryTime = 60e3; st.maxOperationRetryTime = 60e3;
+  if (cfg.emulator) {
+    F.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    F.connectFirestoreEmulator(db, '127.0.0.1', 8080); F.connectStorageEmulator(st, '127.0.0.1', 9199);
+  }
+  const E = e => { const c = String(e?.code || '').replace(/^(firestore|storage|auth)\//, ''); const x = new Error(e?.message || c); x.code = c === 'retry-limit-exceeded' ? 'unavailable' : c; return x; };
+  const wrap = f => async (...a) => { try { return await f(...a); } catch (e) { throw e?.code ? E(e) : e; } };
+  const ms = v => v?.toMillis ? v.toMillis() : typeof v === 'number' ? v : 0;
+  const out = s => { const d = s.data(); if (d) d.sv = ms(d.sv); return d; };
+  const pref = pid => F.doc(db, 'projects', pid);
+  const dref = (pid, c, id) => F.doc(db, 'projects', pid, c, id);
+  try { await F.getRedirectResult(auth); } catch (e) { console.warn('redirect', e); }
+  return {
+    onAuth: cb => F.onAuthStateChanged(auth, u => cb(u && u.email ? { uid: u.uid, email: u.email.toLowerCase(), name: u.displayName || u.email.split('@')[0] } : null)),
+    signIn: wrap(async () => {
+      const pr = new F.GoogleAuthProvider(); pr.setCustomParameters({ prompt: 'select_account' });
+      if (cfg.emulator && window.__pmTestUser) { const u = window.__pmTestUser; await F.signInWithCredential(auth, F.GoogleAuthProvider.credential(JSON.stringify({ sub: u.email, email: u.email, email_verified: true, name: u.name }))); return; }
+      try { await F.signInWithPopup(auth, pr); }
+      catch (e) { if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported'].includes(e.code)) await F.signInWithRedirect(auth, pr); else throw e; }
+    }),
+    signOut: wrap(() => F.signOut(auth)),
+    watchProjects: (email, cb, onErr) => F.onSnapshot(F.query(F.collection(db, 'projects'), F.where('members', 'array-contains', email)),
+      s => { const ch = s.docChanges().filter(c => !c.doc.metadata.hasPendingWrites).map(c => ({ id: c.doc.id, data: c.type === 'removed' ? null : out(c.doc) })); if (ch.length) cb(ch); }, e => onErr(E(e))),
+    watch: (pid, coll, since, cb, onErr) => {
+      let srv = false; // metadata changes are needed to learn when the server has answered (fromCache → false)
+      return F.onSnapshot(F.query(F.collection(db, 'projects', pid, coll), F.where('sv', '>', F.Timestamp.fromMillis(since))), { includeMetadataChanges: true }, s => {
+        const docs = s.docChanges().filter(c => c.type !== 'removed' && !c.doc.metadata.hasPendingWrites).map(c => ({ id: c.doc.id, data: out(c.doc) }));
+        const now = !s.metadata.fromCache, first = now && !srv; srv = srv || now;
+        if (docs.length || first) cb(docs, first || now);
+      }, e => onErr(E(e)));
+    },
+    get: wrap(async (pid, coll, id) => { const s = await F.getDocFromServer(coll ? dref(pid, coll, id) : pref(pid)); return s.exists() ? out(s) : null; }),
+    list: wrap(async (pid, coll) => (await F.getDocs(F.collection(db, 'projects', pid, coll))).docs.map(d => ({ id: d.id, data: out(d) }))),
+    set: wrap((pid, coll, id, data) => F.setDoc(dref(pid, coll, id), { ...data, sv: F.serverTimestamp() })),
+    del: wrap((pid, coll, id) => F.deleteDoc(dref(pid, coll, id))),
+    createProject: wrap((pid, data) => F.setDoc(pref(pid), { ...data, sv: F.serverTimestamp() })),
+    updateProject: wrap((pid, fn) => F.runTransaction(db, async tx => {
+      const s = await tx.get(pref(pid)); if (!s.exists()) throw Object.assign(new Error('not found'), { code: 'not-found' });
+      const cur = s.data(), patch = fn(cur);
+      if (patch) tx.update(pref(pid), { ...patch, sv: F.serverTimestamp() });
+      return { data: { ...cur, ...(patch || {}) }, changed: !!patch };
+    })),
+    numberMarker: wrap((pid, mid, data) => F.runTransaction(db, async tx => {
+      const s = await tx.get(pref(pid)); const cnt = { ...(s.data()?.cnt || {}) };
+      const n = (cnt[data.cat] || 0) + 1; cnt[data.cat] = n;
+      tx.update(pref(pid), { cnt });
+      tx.set(dref(pid, 'markers', mid), { ...data, n, sv: F.serverTimestamp() });
+      return n;
+    })),
+    batch: wrap(async (pid, ops) => {
+      for (let i = 0; i < ops.length; i += 400) {
+        const b = F.writeBatch(db);
+        ops.slice(i, i + 400).forEach(o => b.set(dref(pid, o.coll, o.id), { ...o.data, sv: F.serverTimestamp() }));
+        await b.commit();
+      }
+    }),
+    put: wrap((path, blob) => F.uploadBytes(F.ref(st, path), blob, { contentType: blob.type || 'application/octet-stream' })),
+    fetch: wrap(path => F.getBlob(F.ref(st, path))),
+    remove: wrap(async path => { try { await F.deleteObject(F.ref(st, path)); } catch (e) { if (e.code !== 'storage/object-not-found') throw e; } }),
+  };
+}

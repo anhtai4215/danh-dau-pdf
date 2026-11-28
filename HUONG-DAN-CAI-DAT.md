@@ -1,12 +1,13 @@
 # Đánh dấu PDF v2 – Hướng dẫn cài đặt và sử dụng
 
 App dạng PWA: cài từ trình duyệt lên màn hình chính, chạy như app thường, dùng được khi không có mạng.
-Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**, không gửi lên máy chủ nào.
+Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. Dự án cá nhân không gửi lên máy chủ nào; dự án nhóm (từ bản 2.6)
+được đồng bộ qua Firebase của chủ app.
 
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả 23 file** (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.6.0: 27 file) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -92,3 +93,14 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Vẽ lên ảnh:** mở ảnh → nút bút ✎ → khoanh, mũi tên, khung, bút tự do, chữ; 4 màu; hoàn tác. Ảnh gốc vẫn được giữ, có nút "Ảnh gốc" để khôi phục.
 - **Sắp xếp danh sách:** theo loại/mã, hạn xử lý (quá hạn lên đầu), chưa xong lên đầu, mới cập nhật, mới tạo.
 - **Xuất Excel thật (.xlsx):** tiêu đề tô màu, trạng thái tô màu, ngày tháng đúng định dạng, có lọc sẵn, cố định dòng tiêu đề, thêm sheet Tổng hợp.
+
+## Có gì mới trong bản 2.6 – Làm việc nhóm
+
+- Đăng nhập bằng tài khoản Google; người quản lý mời thành viên bằng email với 4 mức quyền:
+  **Quản lý**, **Biên tập**, **Đóng góp** (chỉ sửa điểm của mình), **Chỉ xem**.
+- Mọi người cùng đánh dấu trên một dự án; mất mạng vẫn làm việc, có mạng tự đồng bộ.
+- Mã điểm do máy chủ cấp nên không trùng; điểm tạo lúc mất mạng tạm hiện `VM-?`.
+- Mỗi ngày có thay đổi, app tự lưu một phiên bản (giữ 90 ngày); người quản lý khôi phục cả dự án về một ngày.
+- Bộ lọc thêm mục **Người tạo**; file Excel thêm cột “Người tạo”.
+- Cần cài đặt máy chủ Firebase một lần: xem `HUONG-DAN-LAM-VIEC-NHOM.md` trong bộ cài làm việc nhóm.
+  Chưa cài thì app chạy như bản cá nhân. File `firebase-config.js` chỉ tải lên GitHub một lần.

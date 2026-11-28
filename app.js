@@ -1,11 +1,13 @@
 /* Đánh dấu PDF v2 – ghi nhận hiện trường trên bản vẽ PDF (Dự án → Bản vẽ → Điểm ghi nhận).
-   Dữ liệu lưu cục bộ trên điện thoại (IndexedDB). Không gửi dữ liệu đi đâu. */
+   Dữ liệu lưu cục bộ trên điện thoại (IndexedDB). Dự án cá nhân không gửi dữ liệu đi đâu; dự án nhóm (v2.6)
+   được đồng bộ qua Firebase của chủ app – xem sync.js. */
 import * as pdfjsLib from './pdf.min.js';
 import { t, tl, getLang, setLang, saveLang, LANGS, translateDOM } from './i18n.js';
+import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.6.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -36,7 +38,8 @@ const CATS = {
 };
 const CAT_KEYS = Object.keys(CATS);
 const catCode = c => CATS[c]?.code || c;
-const markCode = m => `${catCode(m.cat)}-${pad2(m.n)}`;
+const markCode = m => `${catCode(m.cat)}-${m.n == null ? '?' : pad2(m.n)}`;
+const nLabel = m => m.n == null ? '?' : String(m.n);
 const ST = {
   todo: { label: 'Cần xử lý', color: '#e5484d' }, doing: { label: 'Đang xử lý', color: '#f59e0b' }, done: { label: 'Đã xong', color: '#16a34a', closed: true },
   vm_new: { label: 'Mới ghi nhận', color: '#e5484d' }, vm_sent: { label: 'Đã gửi', color: '#f59e0b' },
@@ -113,7 +116,7 @@ const rectPoly = (a, b) => { const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0]
 let _db;
 function idb() {
   if (!_db) _db = new Promise((res, rej) => {
-    const r = indexedDB.open('pdfmark', 3);
+    const r = indexedDB.open('pdfmark', 4);
     r.onupgradeneeded = e => {
       const d = r.result, tx = r.transaction, old = e.oldVersion;
       if (old < 1) {
@@ -129,6 +132,7 @@ function idb() {
         if (old >= 1) migrateV1(tx);
       }
       if (old < 3) d.createObjectStore('reports', { keyPath: 'id' }).createIndex('projectId', 'projectId');
+      if (old < 4) { d.createObjectStore('outbox', { keyPath: 'k' }); d.createObjectStore('sync', { keyPath: 'id' }); }
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -168,7 +172,8 @@ async function op(stores, mode, fn) {
     tx.onabort = () => rej(tx.error || new Error(t("Giao dịch bị hủy (có thể do hết dung lượng)")));
   });
 }
-const DB = {
+/** RAW: plain IndexedDB access (also used by the sync layer to write what it receives without sending it back). */
+const RAW = {
   get: (s, k) => op(s, 'readonly', t => t.objectStore(s).get(k)),
   put: (s, v) => op(s, 'readwrite', t => t.objectStore(s).put(v)),
   del: (s, k) => op(s, 'readwrite', t => t.objectStore(s).delete(k)),
@@ -178,6 +183,16 @@ const DB = {
     const st = t.objectStore(s);
     st.index(i).openKeyCursor(IDBKeyRange.only(v)).onsuccess = e => { const c = e.target.result; if (c) { st.delete(c.primaryKey); c.continue(); } };
   }),
+};
+const SYNCED = new Set(['projects', 'drawings', 'markers', 'photos']);
+/** DB: what the app uses – same as RAW, and every change of a team project is handed to the sync layer. */
+const DB = {
+  ...RAW,
+  put: async (s, v) => {
+    if (SYNCED.has(s) && Cloud.isGone(s === 'projects' ? v.id : v.projectId)) return;
+    const r = await RAW.put(s, v); if (SYNCED.has(s)) Cloud.local(s, v, 'put'); return r;
+  },
+  del: async (s, k) => { const rec = SYNCED.has(s) && s !== 'projects' ? await RAW.get(s, k) : null; await RAW.del(s, k); if (rec) Cloud.local(s, rec, 'del'); },
 };
 async function deleteDrawingData(did) {
   const ms = await DB.byIdx('markers', 'drawingId', did);
@@ -347,10 +362,12 @@ const S = {
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', owner: '', over: false, dmode: 'all', dfrom: '', dto: '' },
+  filter: { cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '' },
 };
 try { S.showThumbs = localStorage.getItem('pm.thumbs') === '1'; const t = JSON.parse(localStorage.getItem('pm.tool') || 'null'); if (t && CATS[t.cat] && KINDS[t.kind]) S.tool = t; } catch {}
 const dwgName = id => S.drawings.find(d => d.id === id)?.name || '';
+/** display name of whoever created marks (email in the data; the name they had in Google) */
+const creatorName = email => { if (!email) return ''; const m = S.markers.find(x => x.by === email && x.byName); return m?.byName || email.split('@')[0]; };
 
 /* ======================= DATA SAFETY: persistent storage + backup reminders ======================= */
 const DAY = 864e5;
@@ -406,23 +423,26 @@ async function renderHome() {
     const open = mk.filter(m => !isClosed(m)).length, over = mk.filter(isOverdue).length;
     const el = document.createElement('div'); el.className = 'proj'; el.setAttribute('role', 'button');
     el.innerHTML = t("<div class=\"th\" style=\"background-image:url('{0}')\"></div>\n      <div class=\"info\"><div class=\"name\">{1}</div>\n        <div class=\"meta\">{2}{3} bản vẽ · {4} điểm</div>\n        <div class=\"dots\">{5}{6}<span class=\"dot\">{7}</span></div></div>\n      <button class=\"icon-btn dark more\" aria-label=\"Tùy chọn\"><svg><use href=\"#i-more\"/></svg></button>", [dws[0]?.thumb ? blobURL('dt' + dws[0].id, dws[0].thumb) : '', esc(p.name), p.code ? esc(p.code) + ' · ' : '', dws.length, mk.length, mk.length ? t("<span class=\"dot\"><i style=\"background:{0}\"></i>{1} chưa xong</span>", [open ? '#e5484d' : '#16a34a', open]) : '', over ? t("<span class=\"dot\" style=\"color:#dc2626\"><i style=\"background:#dc2626\"></i>{0} quá hạn</span>", [over]) : '', fmtDate(p.updated)]);
-    const bk = backupState(p, mk);
+    const role = Cloud.role(p.id);
+    if (role) el.querySelector('.meta').insertAdjacentHTML('afterbegin', `<span class="team-tag"><svg><use href="#i-users"/></svg>${esc(t(ROLES[role]))}</span>`);
+    const bk = role ? { due: false } : backupState(p, mk);
     if (bk.due) el.querySelector('.info').insertAdjacentHTML('beforeend', `<button class="bk-warn">⚠ ${esc(backupText(p, bk))} – ${esc(t("Sao lưu"))}</button>`);
     el.onclick = e => { if (e.target.closest('.more')) projectMenu(p); else if (e.target.closest('.bk-warn')) backupProject(p.id); else openProject(p.id); };
     list.appendChild(el);
   }
-  renderStorageInfo();
+  renderStorageInfo(); renderAcct();
 }
 function projectMenu(p) {
   menu([
     { label: t("Mở dự án"), icon: 'i-folder', action: () => openProject(p.id) },
-    { label: t("Sửa thông tin dự án"), icon: 'i-edit', action: async () => { await openProject(p.id); openProjPanel(S.project); } },
+    ...(Cloud.canManageDwg(p.id) ? [{ label: t("Sửa thông tin dự án"), icon: 'i-edit', action: async () => { await openProject(p.id); openProjPanel(S.project); } }] : []),
     { label: t("Sao lưu dự án (.pmk)") + (p.lastBackup ? ' · ' + fmtDate(p.lastBackup) : ''), icon: 'i-export', action: () => backupProject(p.id) },
     '-',
     { label: t("Xóa dự án"), icon: 'i-trash', danger: true, action: () => deleteProjectAsk(p) },
   ]);
 }
 async function deleteProjectAsk(p) {
+  if (Cloud.isCloud(p.id)) return deleteTeamProject(p);
   if (!await confirmBox(t("Xóa dự án?"), t("Xóa <b>{0}</b> cùng toàn bộ bản vẽ, điểm ghi nhận và ảnh. Không thể hoàn tác.<br><br>Nên <b>sao lưu (.pmk)</b> trước khi xóa.", [esc(p.name)]), t("Xóa"), true)) return false;
   busy(t("Đang xóa…")); await deleteProjectData(p.id); unbusy(); toast(t("Đã xóa dự án")); return true;
 }
@@ -509,7 +529,11 @@ function renderProject() {
     (!(p.owner || p.company || p.author) ? t("<div class=\"r\"><span style=\"min-width:0\">Chưa khai báo chủ đầu tư, đơn vị lập, logo…</span></div>") : '') +
     t("<button class=\"btn ghost edit\" id=\"pjEdit\"><svg><use href=\"#i-edit\"/></svg> Sửa thông tin dự án</button>");
   $('#pjEdit').onclick = () => openProjPanel(S.project);
-  const bk = backupState(p, S.markers), bb = $('#pjBackup');
+  const team = Cloud.isCloud(p.id);
+  $('#pjEdit').hidden = !Cloud.canManageDwg(p.id); $('#pjAddDwg').hidden = !Cloud.canManageDwg(p.id);
+  if (team) $('#pjInfo').insertAdjacentHTML('afterbegin', `<div class="r"><span>${esc(t("Làm việc nhóm"))}</span><b>${esc(t("{0} thành viên · quyền của bạn: {1}", [Object.keys(p.roles || {}).length || 1, t(ROLES[Cloud.role(p.id)])]))}</b></div>`);
+  renderSync();
+  const bk = team ? { due: false } : backupState(p, S.markers), bb = $('#pjBackup');
   bb.hidden = !bk.due;
   if (bk.due) {
     bb.innerHTML = `<div class="bk-txt"><b>⚠ ${esc(t("Nên sao lưu dự án"))}</b><span>${esc(backupText(p, bk))}. ${esc(t("Mất hoặc hỏng điện thoại là mất dữ liệu nếu chưa sao lưu."))}</span></div>
@@ -554,6 +578,7 @@ async function renderReports() {
   });
 }
 function drawingMenu(d) {
+  if (!Cloud.canManageDwg(S.project.id)) { menu([{ label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) }]); return; }
   menu([
     { label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) },
     { label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(d) },
@@ -567,6 +592,7 @@ function drawingMenu(d) {
   ]);
 }
 async function renameDrawing(d) {
+  if (!Cloud.canManageDwg(d.projectId)) return;
   const n = await promptBox(t("Đổi tên bản vẽ"), d.name); if (!n) return;
   d.name = n; d.updated = Date.now(); await DB.put('drawings', d);
   if (S.drawing?.id === d.id) $('#vTitle').textContent = n;
@@ -575,16 +601,18 @@ async function renameDrawing(d) {
 $('#pjBack').onclick = () => closeLayer('project');
 $('#pjAddDwg').onclick = () => $('#inPdf').click();
 $('#pjReport').onclick = () => openReport();
-$('#pjMenu').onclick = () => menu([
-  { label: t("Sửa thông tin dự án"), icon: 'i-edit', action: () => openProjPanel(S.project) },
+$('#pjMenu').onclick = () => { const pid = S.project.id, team = Cloud.isCloud(pid); menu([
+  ...(Cloud.enabled ? [team ? { label: t("Thành viên & phân quyền"), icon: 'i-users', action: membersDialog } : { label: t("Làm việc nhóm (chia sẻ dự án)…"), icon: 'i-users', action: shareDialog }] : []),
+  ...(team && Cloud.canCreate(pid) ? [{ label: t("Phiên bản & khôi phục"), icon: 'i-history', action: versionsDialog }] : []),
+  ...(Cloud.canManageDwg(pid) ? [{ label: t("Sửa thông tin dự án"), icon: 'i-edit', action: () => openProjPanel(S.project) }] : []),
   { label: t("Lập báo cáo PDF"), icon: 'i-export', action: () => openReport() },
   { label: t("Xuất danh sách Excel (.xlsx)"), icon: 'i-list', action: exportXlsx },
   { label: t("Tải ảnh hiện trường"), icon: 'i-dl', action: () => photosDialog(false) },
   { label: t("Sao lưu dự án (.pmk)"), icon: 'i-doc', action: () => backupProject(S.project.id) },
-  { label: t("Đánh số lại các điểm"), icon: 'i-pin', action: renumber },
+  ...(!team || Cloud.isManager(pid) ? [{ label: t("Đánh số lại các điểm"), icon: 'i-pin', action: renumber }] : []),
   '-',
   { label: t("Xóa dự án"), icon: 'i-trash', danger: true, action: async () => { if (await deleteProjectAsk(S.project)) closeLayer('project'); } },
-]);
+]); };
 
 async function renderPdfThumb(doc) {
   const page = await doc.getPage(1);
@@ -633,7 +661,8 @@ const dwgMarkers = () => S.markers.filter(m => m.drawingId === S.drawing?.id);
 async function openDrawing(did, page) {
   busy(t("Đang tải bản vẽ…"));
   try {
-    const d = S.drawings.find(x => x.id === did); const rec = await DB.get('pdfs', did);
+    const d = S.drawings.find(x => x.id === did); let rec = await DB.get('pdfs', did);
+    if (d && !rec && Cloud.isCloud(S.project.id)) { busy(t("Đang tải bản vẽ từ máy chủ…")); rec = { blob: await Cloud.fetchPdf(did, S.project.id) }; }
     if (!d || !rec) throw new Error(t("Không tìm thấy dữ liệu bản vẽ"));
     if (S.doc && S.drawing?.id !== did) { try { S.doc.destroy(); } catch {} S.doc = null; }
     S.drawing = d; S.pdfBlob = rec.blob;
@@ -644,6 +673,7 @@ async function openDrawing(did, page) {
     showScreen('viewer');
     if (!hasLayer('viewer')) pushLayer('viewer', closeViewer);
     setAddMode(false); updateCounts(); updateFilterUI();
+    $('#btnAdd').hidden = !Cloud.canCreate(S.project.id);
     await gotoPage(clamp(page || d.lastPage || 1, 1, S.doc.numPages));
   } catch (err) { console.error(err); modal({ title: t("Lỗi"), html: esc(err.message || err) }); }
   finally { unbusy(); }
@@ -903,7 +933,7 @@ function markGeom(m, toDisp) {
   if (m.kind === 'arrow') { const b = toDisp(m.x2, m.y2); return { tip: a, tail: b, anchor: b }; }
   return { anchor: a, point: a };
 }
-const emptyFilter = () => ({ cats: [], st: 'all', owner: '', over: false, dmode: 'all', dfrom: '', dto: '' });
+const emptyFilter = () => ({ cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '' });
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const isoDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** [from, to) in ms for the "recorded date" filter, or null when not filtering by date. */
@@ -930,10 +960,11 @@ const passFilter = m => {
   if (f.st === 'open' && isClosed(m)) return false;
   if (f.st === 'closed' && !isClosed(m)) return false;
   if (f.owner && (m.owner || '') !== f.owner) return false;
+  if (f.by && (m.by || '') !== f.by) return false;
   if (f.over && !isOverdue(m)) return false;
   return true;
 };
-const filterActive = () => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.owner || f.over || dateRange(f)); };
+const filterActive = () => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.owner || f.by || f.over || dateRange(f)); };
 function svgEl(tag, attrs) { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; }
 function renderMarks() {
   if (!S.base) return;
@@ -962,7 +993,7 @@ function renderMarks() {
     el.className = 'mk ' + (m.kind === 'point' ? 'pt' : 'an') + (S.cur?.id === m.id ? ' sel' : '');
     el.dataset.id = m.id;
     el.style.left = g.anchor[0] + 'px'; el.style.top = g.anchor[1] + 'px';
-    const lbl = String(m.n);
+    const lbl = nLabel(m);
     el.innerHTML = m.kind === 'point'
       ? `<svg class="sym" viewBox="0 0 36 54"><line x1="18" y1="30" x2="18" y2="47" stroke="#fff" stroke-width="5" stroke-linecap="round"/><line x1="18" y1="30" x2="18" y2="47" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="50" r="3.6" fill="${col}" stroke="#fff" stroke-width="1.6"/>${symbolInner(m.cat, col, lbl, 13, 18, 17)}</svg>`
       : `<svg class="sym" viewBox="0 0 36 36">${symbolInner(m.cat, col, lbl, 13, 18, 18)}</svg>`;
@@ -988,12 +1019,14 @@ function drawDraft(kind, a, b) {
 }
 function clearDraft() { draftEls?.forEach(x => x.remove()); draftEls = null; }
 
-function nextNumber(cat) { return S.markers.filter(m => m.cat === cat).reduce((a, m) => Math.max(a, m.n), 0) + 1; }
+/** Next number of a category. Team projects: null – the server hands out the number when the mark is sent (never duplicated). */
+function nextNumber(cat) { if (S.project && Cloud.isCloud(S.project.id)) return null; return S.markers.filter(m => m.cat === cat).reduce((a, m) => Math.max(a, m.n || 0), 0) + 1; }
 async function createMark(geom) {
   const cat = S.tool.cat, now = Date.now();
   const m = { id: uid(), projectId: S.project.id, drawingId: S.drawing.id, cat, n: nextNumber(cat), kind: geom.kind, page: S.pageNum,
     x: geom.x, y: geom.y, x2: geom.x2 ?? null, y2: geom.y2 ?? null, title: '', note: '', extra: {}, owner: '', due: '',
     status: flowOf(cat)[0], photoIds: [], created: now, updated: now };
+  if (Cloud.user) { m.by = Cloud.user.email; m.byName = Cloud.user.name; }
   requestPersist();
   S.markers.push(m);
   setAddMode(false);
@@ -1064,20 +1097,36 @@ function paintSheet() {
     const s = ST[k], on = m.status === k, b = document.createElement('button');
     b.className = 'st-chip' + (on ? ' on' : ''); b.style.background = on ? s.color : '';
     b.innerHTML = `<i style="background:${s.color}"></i>${t(s.label)}`;
-    b.onclick = () => { m.status = k; paintSheet(); saveMarker(m); renderMarks(); };
+    b.onclick = () => { if (!Cloud.canEditMark(m)) return; m.status = k; paintSheet(); saveMarker(m); renderMarks(); };
     row.appendChild(b);
   });
   $('#shMove span').textContent = m.kind === 'point' ? t("Di chuyển") : t("Vẽ lại");
   updateNav();
-  $('#shMeta').textContent = t("{0} · {1} · Trang {2} · Tạo {3} · Sửa {4}", [t(CATS[m.cat].name), t(KINDS[m.kind]), m.page, fmtDate(m.created), fmtDate(m.updated)]);
+  $('#shMeta').textContent = t("{0} · {1} · Trang {2} · Tạo {3} · Sửa {4}", [t(CATS[m.cat].name), t(KINDS[m.kind]), m.page, fmtDate(m.created), fmtDate(m.updated)]) +
+    (m.by ? ' · ' + t("Người tạo: {0}", [creatorName(m.by)]) : '') + (m.n == null && Cloud.isCloud(m.projectId) ? ' · ' + t("chờ máy chủ cấp số") : '');
+  applySheetPerm(m);
+}
+/** Read-only card for marks this user may not edit (team projects: viewers, contributors on others' marks). */
+function applySheetPerm(m) {
+  const ed = Cloud.canEditMark(m);
+  sheet.classList.toggle('ro', !ed);
+  ['#shTitle', '#shNote', '#shOwner'].forEach(sel => { $(sel).readOnly = !ed; });
+  $('#shDue').disabled = !ed;
+  $('#shExtra').querySelectorAll('textarea').forEach(ta => { ta.readOnly = !ed; });
+  ['#shMove', '#shDelete', '#btnCamera', '#btnGallery'].forEach(sel => { const el = $(sel); if (el) el.hidden = !ed; });
+  $('#shCats').querySelectorAll('button').forEach(b => { b.disabled = !ed; });
+  $('#shStatus').querySelectorAll('button').forEach(b => { b.disabled = !ed; });
+  $('#shRo').hidden = ed;
+  if (!ed) $('#shRo').textContent = Cloud.role(m.projectId) === 'viewer' ? t("Bạn có quyền Chỉ xem trong dự án này") : t("Điểm do {0} tạo – bạn chỉ xem được", [creatorName(m.by) || '?']);
 }
 function renderExtra() {
   const m = S.cur, box = $('#shExtra');
   box.innerHTML = CATS[m.cat].fields.map(([k, l]) => `<label class="fld extra-fld"><span>${esc(t(l))}</span><textarea data-k="${k}" rows="2">${esc(m.extra?.[k] || '')}</textarea></label>`).join('');
   box.querySelectorAll('textarea').forEach(t => t.addEventListener('input', () => { clearTimeout(sheetTimer); sheetTimer = setTimeout(flushSheet, 500); }));
+  if (!Cloud.canEditMark(m)) box.querySelectorAll('textarea').forEach(ta => { ta.readOnly = true; });
 }
 async function changeCat(c) {
-  const m = S.cur; if (!m || m.cat === c) return;
+  const m = S.cur; if (!m || m.cat === c || !Cloud.canEditMark(m)) return;
   flushSheet();
   m.status = mapStatus(m.status, c); m.cat = c; m.n = nextNumber(c);
   S.tool.cat = c; saveTool();
@@ -1186,7 +1235,7 @@ function hideSheet() {
 let sheetTimer;
 function flushSheet() {
   clearTimeout(sheetTimer);
-  const m = S.cur; if (!m) return;
+  const m = S.cur; if (!m || !Cloud.canEditMark(m)) return;
   const t = $('#shTitle').value, n = $('#shNote').value, o = $('#shOwner').value.trim(), d = $('#shDue').value;
   const ex = { ...(m.extra || {}) }; let exCh = false;
   $('#shExtra').querySelectorAll('textarea').forEach(ta => { if ((ex[ta.dataset.k] || '') !== ta.value) { ex[ta.dataset.k] = ta.value; exCh = true; } });
@@ -1201,7 +1250,7 @@ $('#shClose').onclick = () => closeLayer('sheet');
 $('#shDone').onclick = () => closeLayer('sheet');
 $('#shMove').onclick = () => { const m = S.cur; closeLayer('sheet'); setTimeout(() => setMoveMode(m.id), 50); };
 $('#shDelete').onclick = async () => {
-  const m = S.cur; if (!m) return;
+  const m = S.cur; if (!m || !Cloud.canEditMark(m)) return;
   if (!await confirmBox(t("Xóa {0}?", [markCode(m)]), t("Điểm ghi nhận và <b>{0}</b> ảnh kèm theo sẽ bị xóa.", [m.photoIds.length]), t("Xóa"), true)) return;
   S.markers = S.markers.filter(x => x.id !== m.id);
   for (const pid of m.photoIds) { await DB.del('photos', pid); S.photos.delete(pid); }
@@ -1216,7 +1265,9 @@ let photoTarget = null;
 const targetMarker = () => S.markers.find(x => x.id === photoTarget) || S.cur;
 async function savePhoto(m, f) {
   const big = await compressImage(f, 1920, 0.82), th = await compressImage(big.blob, 360, 0.72);
-  const ph = { id: uid(), projectId: m.projectId, markerId: m.id, blob: big.blob, thumb: th.blob, w: big.w, h: big.h, name: f.name || '', created: f.lastModified || Date.now() };
+  const v = uid();
+  const ph = { id: uid(), projectId: m.projectId, markerId: m.id, blob: big.blob, thumb: th.blob, w: big.w, h: big.h, name: f.name || '', created: f.lastModified || Date.now(), rev: v, _have: v };
+  if (Cloud.user) ph.by = Cloud.user.email;
   await DB.put('photos', ph); S.photos.set(ph.id, ph); m.photoIds.push(ph.id);
   await saveMarker(m);
   return ph;
@@ -1319,7 +1370,7 @@ const stamp = t => { const d = new Date(t); return `${d.getFullYear()}${pad2(d.g
 function photoItems(ms) {
   const out = [];
   for (const m of sortMarks(ms)) m.photoIds.forEach((pid, i) => {
-    const ph = S.photos.get(pid); if (!ph) return;
+    const ph = S.photos.get(pid); if (!ph?.blob) return;
     out.push({ m, ph, i, name: asciiName(`${markCode(m)}_${i + 1}_${stamp(ph.created)}.jpg`) });
   });
   return out;
@@ -1402,10 +1453,11 @@ async function photosDialog(fromViewer) {
   });
   if (pick == null) return;
   const o = opts[pick];
+  if (Cloud.isCloud(S.project.id) && !await teamReady(o.ms, [])) return;
   const base = asciiName(`AnhHienTruong_${S.project.code || S.project.name}${o.k !== 'proj' ? '_' + S.drawing.name : ''}`);
   deliverPhotos(photoItems(o.ms), o.k === 'proj' ? t("toàn dự án") : t("bản vẽ ") + S.drawing.name, base);
 }
-$('#shPhotoDl').onclick = () => { const m = S.cur; if (m) deliverPhotos(photoItems([m]), markCode(m) + (m.title ? ' – ' + m.title : ''), asciiName(`Anh_${markCode(m)}`)); };
+$('#shPhotoDl').onclick = async () => { const m = S.cur; if (m && Cloud.isCloud(m.projectId) && !await teamReady([m], [])) return; if (m) deliverPhotos(photoItems([m]), markCode(m) + (m.title ? ' – ' + m.title : ''), asciiName(`Anh_${markCode(m)}`)); };
 
 /* ======================= PHOTO VIEWER ======================= */
 const PV = { m: null, i: 0, z: 1, px: 0, py: 0 };
@@ -1418,19 +1470,21 @@ function showPV() {
   const ids = PV.m.photoIds;
   if (!ids.length) { closeLayer('photo'); return; }
   PV.i = clamp(PV.i, 0, ids.length - 1);
-  const ph = S.photos.get(ids[PV.i]);
+  const ph = S.photos.get(ids[PV.i]); if (!ph) { closeLayer('photo'); return; }
   PV.z = 1; PV.px = PV.py = 0; pvApply();
   $('#pvImg').src = blobURL('f' + ph.id, ph.blob);
   $('#pvCounter').textContent = `${markCode(PV.m)} · ${PV.i + 1}/${ids.length}`;
   $('#pvCaption').textContent = `${PV.m.title || markCode(PV.m)} · ${fmtDate(ph.created)}`;
   $('#pvCapIn').value = ph.cap || '';
   $('#pvPrev').hidden = PV.i === 0; $('#pvNext').hidden = PV.i === ids.length - 1;
+  const ed = Cloud.canEditMark(PV.m); $('#pvEdit').hidden = $('#pvDelete').hidden = !ed; $('#pvCapIn').readOnly = !ed;
+  if (!ph.blob) $('#pvImg').src = blobURL('t' + ph.id, ph.thumb);
 }
 function pvApply() { $('#pvImg').style.transform = `translate(${PV.px}px,${PV.py}px) scale(${PV.z})`; }
 $('#pvClose').onclick = () => closeLayer('photo');
 async function savePvCaption() {
   const ph = PV.m && S.photos.get(PV.m.photoIds[PV.i]); if (!ph) return;
-  const v = $('#pvCapIn').value.trim(); if ((ph.cap || '') === v) return;
+  const v = $('#pvCapIn').value.trim(); if ((ph.cap || '') === v || !Cloud.canEditMark(PV.m)) return;
   ph.cap = v; await DB.put('photos', ph); await saveMarker(PV.m);
   if (S.cur === PV.m) renderSheetPhotos();
 }
@@ -1561,7 +1615,7 @@ $('#peSave').onclick = async () => {
 async function storeEditedPhoto(blob, restore) {
   const ph = PE.ph;
   if (restore) delete ph.orig; else if (!ph.orig) ph.orig = ph.blob; // keep the untouched photo once
-  ph.blob = blob; ph.thumb = (await compressImage(blob, 360, 0.72)).blob;
+  ph.blob = blob; ph.thumb = (await compressImage(blob, 360, 0.72)).blob; ph.rev = ph._have = uid();
   await DB.put('photos', ph);
   ['f', 't'].forEach(k => { const u = urlCache.get(k + ph.id); if (u) { URL.revokeObjectURL(u); urlCache.delete(k + ph.id); } });
   const m = S.markers.find(x => x.id === ph.markerId); if (m) await saveMarker(m);
@@ -1575,7 +1629,7 @@ function filterSummary() {
   const f = S.filter, parts = [];
   if (f.cats.length) parts.push(f.cats.map(c => t(CATS[c].name)).join(', '));
   if (f.st === 'open') parts.push(t("chưa xong")); if (f.st === 'closed') parts.push(t("đã xong"));
-  if (f.owner) parts.push(f.owner); if (f.over) parts.push(t("quá hạn"));
+  if (f.owner) parts.push(f.owner); if (f.by) parts.push(t("tạo bởi {0}", [creatorName(f.by)])); if (f.over) parts.push(t("quá hạn"));
   if (dateRange(f)) parts.push({ today: t("ghi nhận hôm nay"), yest: t("ghi nhận hôm qua"), '7': t("ghi nhận 7 ngày qua"), '30': t("ghi nhận 30 ngày qua") }[f.dmode] ||
     t("ghi nhận {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…']));
   return parts.join(' · ');
@@ -1598,13 +1652,15 @@ async function openFilter() {
   const dateGrp = `<div class="grp"><span>${esc(t("Ngày ghi nhận"))}</span><div class="chips" id="fDate">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
       <div class="drange" id="fRange" ${f.dmode === 'range' ? '' : 'hidden'}><label><span>${esc(t("Từ ngày"))}</span><input type="date" id="fFrom" value="${f.dfrom}"></label><label><span>${esc(t("Đến ngày"))}</span><input type="date" id="fTo" value="${f.dto}"></label></div></div>`;
   const owners = [...new Set(S.markers.map(m => (m.owner || '').trim()).filter(Boolean))].sort();
+  const creators = [...new Set(S.markers.map(m => m.by || '').filter(Boolean))].sort((a, b) => creatorName(a).localeCompare(creatorName(b)));
+  const byGrp = creators.length ? `<div class="grp"><span>${esc(t("Người tạo"))}</span><select id="fBy"><option value="">${esc(t("Tất cả"))}</option>${creators.map(e => `<option value="${esc(e)}" ${f.by === e ? 'selected' : ''}>${esc(creatorName(e))}${e === Cloud.user?.email ? esc(t(" (tôi)")) : ''}</option>`).join('')}</select></div>` : '';
   const res = await modal({
     title: t("Bộ lọc"), cls: 'fmodal',
-    html: t("<div class=\"grp\"><span>Loại ghi nhận</span><div class=\"chips\" id=\"fCats\">{0}</div></div>\n      <div class=\"grp\"><span>Trạng thái</span><div class=\"chips\" id=\"fSt\">{1}</div></div>\n      {4}<div class=\"grp\"><span>Phụ trách</span><select id=\"fOwner\"><option value=\"\">Tất cả</option>{2}</select></div>\n      <label class=\"ck\"><input type=\"checkbox\" id=\"fOver\" {3}><span>Chỉ điểm <b>quá hạn</b> xử lý</span></label>", [CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join(''), [['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${l}</button>`).join(''), owners.map(o => `<option ${f.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join(''), f.over ? 'checked' : '', dateGrp]),
+    html: t("<div class=\"grp\"><span>Loại ghi nhận</span><div class=\"chips\" id=\"fCats\">{0}</div></div>\n      <div class=\"grp\"><span>Trạng thái</span><div class=\"chips\" id=\"fSt\">{1}</div></div>\n      {4}<div class=\"grp\"><span>Phụ trách</span><select id=\"fOwner\"><option value=\"\">Tất cả</option>{2}</select></div>\n      <label class=\"ck\"><input type=\"checkbox\" id=\"fOver\" {3}><span>Chỉ điểm <b>quá hạn</b> xử lý</span></label>", [CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join(''), [['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${l}</button>`).join(''), owners.map(o => `<option ${f.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join(''), f.over ? 'checked' : '', dateGrp]).replace('<label class="ck">', byGrp + '<label class="ck">'),
     buttons: [{ label: t("Bỏ lọc"), value: 'clear' }, { label: t("Áp dụng"), cls: 'primary', value: () => {
       let a = f.dmode === 'range' ? $('#fFrom').value : '', b = f.dmode === 'range' ? $('#fTo').value : '';
       if (a && b && a > b) [a, b] = [b, a]; // dates entered the wrong way round
-      return { ...f, owner: $('#fOwner').value, over: $('#fOver').checked, dfrom: a, dto: b };
+      return { ...f, owner: $('#fOwner').value, by: $('#fBy')?.value || '', over: $('#fOver').checked, dfrom: a, dto: b };
     } }],
     onOpen: b => {
       b.querySelectorAll('#fCats button').forEach(x => x.onclick = () => { const c = x.dataset.c; f.cats = f.cats.includes(c) ? f.cats.filter(y => y !== c) : [...f.cats, c]; x.classList.toggle('on'); });
@@ -1626,9 +1682,10 @@ $('#lpFilter').onclick = openFilter;
 
 /* ======================= LIST ======================= */
 const catOrder = c => CAT_KEYS.indexOf(c);
-const sortMarks = ms => [...ms].sort((a, b) => catOrder(a.cat) - catOrder(b.cat) || a.n - b.n);
+const numOf = m => m.n ?? 1e9;
+const sortMarks = ms => [...ms].sort((a, b) => catOrder(a.cat) - catOrder(b.cat) || numOf(a) - numOf(b));
 function openList() { $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; }); renderList(); }
-const codeCmp = (a, b) => catOrder(a.cat) - catOrder(b.cat) || a.n - b.n;
+const codeCmp = (a, b) => catOrder(a.cat) - catOrder(b.cat) || numOf(a) - numOf(b);
 const LIST_SORTS = {
   code: codeCmp,
   due: (a, b) => isClosed(a) - isClosed(b) || (a.due ? 0 : 1) - (b.due ? 0 : 1) || String(a.due || '').localeCompare(String(b.due || '')) || codeCmp(a, b),
@@ -1652,7 +1709,7 @@ function renderList() {
     if (sk === 'code' && m.cat !== lastCat) { lastCat = m.cat; const n = ms.filter(x => x.cat === m.cat).length; box.insertAdjacentHTML('beforeend', `<div class="lp-page">${esc(t(CATS[m.cat].name))} (${n})</div>`); }
     const st = stOf(m), ph = m.photoIds.length ? S.photos.get(m.photoIds[0]) : null;
     const b = document.createElement('button'); b.className = 'lp-item';
-    b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, String(m.n), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), t("tr.{0}", [m.page]), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
+    b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, nLabel(m), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), t("tr.{0}", [m.page]), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
     b.onclick = () => jumpToMarker(m);
     box.appendChild(b);
   });
@@ -1742,7 +1799,7 @@ function annotateDoc(doc, ms, font) {
         pg.drawCircle({ x: m.x, y: m.y, size: R * 0.3, color: col, borderColor: white, borderWidth: R * 0.08 });
       }
     }
-    pdfSymbol(pg, ax, ay, R, m.cat, colHex, String(m.n), font, rot);
+    pdfSymbol(pg, ax, ay, R, m.cat, colHex, nLabel(m), font, rot);
     // code tag beside the symbol
     const code = markCode(m), fs = R * 0.78, tw = font.widthOfTextAtSize(code, fs), pad = fs * 0.3, h = fs + pad * 2;
     const [bx, by] = toU(R * 1.3, h / 2);
@@ -1820,7 +1877,7 @@ function snippetFromPage(pi, m, w, h) {
   const sp = new Path2D(shapeD(CATS[m.cat].shape, r));
   ctx.fillStyle = col; ctx.fill(sp); ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.18; ctx.stroke(sp);
   ctx.fillStyle = '#fff'; ctx.font = `800 ${Math.round(r * 0.95)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(m.n), 0, r * glyphDy(CATS[m.cat].shape) + 1); ctx.restore();
+  ctx.fillText(nLabel(m), 0, r * glyphDy(CATS[m.cat].shape) + 1); ctx.restore();
   return c;
 }
 
@@ -1891,11 +1948,29 @@ $('#rpGo').onclick = async () => {
     to: $('#rpTo').value.trim(), summary: $('#rpSummary').value.trim(), perRow: +$('#rpPerRow').value, quality: $('#rpQuality').value,
     drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked,
     dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang() };
+  if (Cloud.isCloud(p.id) && !await teamReady(ms, cfg.dwgs)) return;
   const ok = await buildReport(cfg);
+  if (ok && Cloud.isCloud(p.id) && !p.reported) { p.reported = true; await DB.put('projects', p); }
   if (ok && cfg.no && cfg.no === RP.autoNo) { p.seq = (p.seq || 1) + 1; await DB.put('projects', p); RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
 };
 window.__pm = { S, DB };
 
+/** Team project: fetch drawings/photos not on this phone yet, warn about marks still waiting for a number. */
+async function teamReady(ms, dwgs) {
+  const pid = S.project.id;
+  busy(t("Đang tải ảnh và bản vẽ từ máy chủ…"));
+  let miss = 0;
+  try {
+    for (const d of dwgs || []) await Cloud.fetchPdf(d.id, pid);
+    miss = await Cloud.ensurePhotos(pid, ms.flatMap(m => m.photoIds));
+  } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return false; }
+  unbusy();
+  const noNum = ms.filter(m => m.n == null).length;
+  const warn = [miss ? t("<b>{0} ảnh</b> chưa tải được về máy này (cần có mạng) – sẽ thiếu trong file.", [miss]) : '',
+    noNum ? t("<b>{0} điểm</b> chưa được máy chủ cấp số (đang chờ mạng) – sẽ hiện mã dạng VM-?.", [noNum]) : ''].filter(Boolean);
+  if (warn.length && !await confirmBox(t("Vẫn tiếp tục?"), warn.join('<br><br>'), t("Tiếp tục"))) return false;
+  return true;
+}
 async function buildReport(cfg) {
   const appLang = getLang();
   let r;
@@ -2060,7 +2135,7 @@ async function buildReport0(cfg, AL) {
           const h = Math.max(tl.length * 12 + nl.length * 10.5, ol.length * 10.5, dl.length * 9.5 + 10, 16) + 12;
           if (ensure(h)) head();
           cols.forEach((cc, i) => rect(xs[i], y, cc[1], h, null, LINE));
-          sym(xs[0] + 11, y + 13, 7, m, String(m.n));
+          sym(xs[0] + 11, y + 13, 7, m, nLabel(m));
           text(markCode(m), xs[0] + 21, y + 16, B, 7.6, st.color);
           if (multiDwg) { dl.forEach((l, i) => text(l, xs[1] + 4, y + 13 + i * 9.5, R, 7.4, DARK)); text('tr. ' + m.page, xs[1] + 4, y + 13 + dl.length * 9.5, R, 7.4, MUTED); }
           else textC(String(m.page), xs[1] + cols[1][1] / 2, y + 15, R, 8.5, DARK);
@@ -2148,7 +2223,7 @@ async function buildReport0(cfg, AL) {
         const exs = CATS[m.cat].fields.filter(([k]) => (m.extra?.[k] || '').trim()).map(([k, l]) => ({ l: t(l), lines: wrap(m.extra[k], R, 9.2, CW - 34) }));
         const cells = [];
         if (cfg.snip) cells.push({ snip: true, label: t("Vị trí trên bản vẽ (trang {0})", [m.page]) });
-        m.photoIds.forEach((pid, k) => { const ph = S.photos.get(pid); if (ph) cells.push({ ph, label: t("Ảnh {0} · {1}", [k + 1, fmtDate(ph.created)]) }); });
+        m.photoIds.forEach((pid, k) => { const ph = S.photos.get(pid); if (ph?.blob) cells.push({ ph, label: t("Ảnh {0} · {1}", [k + 1, fmtDate(ph.created)]) }); });
         const headH = 8 + tl.length * 15 + meta.length * 11 + 4 + nl.length * 13.5 + exs.reduce((a, e) => a + 13 + e.lines.length * 12.5, 0) + 8;
         const capLines = c => c.ph?.cap ? wrap(c.ph.cap, R, 8, CELLW, 3) : [];
         const rowHOf = r => CELLH + CAP + 8 + Math.max(0, ...cells.slice(r, r + COLS).map(c => capLines(c).length)) * 10.5;
@@ -2160,7 +2235,7 @@ async function buildReport0(cfg, AL) {
         }
         ensure(headH + (cells.length ? rowH : 0));
         const y0 = y, pg0 = pg;
-        sym(M + 12, y + 13, 11, m, String(m.n));
+        sym(M + 12, y + 13, 11, m, nLabel(m));
         const pw = pill(t(st.label), W - M, y + 3, st.color, 8.5);
         textR(markCode(m), W - M - pw - 6, y + 13.5, B, 10, st.color);
         tl.forEach((l, k) => text(l, M + 32, y + 17 + k * 15, B, 11.5, DARK));
@@ -2323,7 +2398,7 @@ async function exportXlsx() {
     const P = S.project, stKeys = Object.keys(ST), stColors = [...new Set(stKeys.map(k => ST[k].color))];
     const stStyle = m => 9 + stColors.indexOf(stOf(m).color);
     const extraCols = [['proposal', "Đề xuất xử lý"], ['reply', "Phản hồi của các bên"], ['basis', "Căn cứ"], ['fix', "Yêu cầu / biện pháp khắc phục"]];
-    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật")];
+    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
     const rows = [head.map(h => ({ v: h, s: 1 }))];
     sortMarks(S.markers).forEach(m => rows.push([
       { v: markCode(m), s: 3 }, { v: t(CATS[m.cat].name), s: 2 }, { v: t(KINDS[m.kind]), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 },
@@ -2331,8 +2406,8 @@ async function exportXlsx() {
       ...extraCols.map(([k]) => ({ v: CATS[m.cat].fields.some(f => f[0] === k) ? m.extra?.[k] || '' : '', s: 2 })),
       { v: m.owner || '', s: 2 }, { v: m.due ? xSerialISO(m.due) : '', s: 4 }, { v: t(stOf(m).label), s: stStyle(m) },
       { v: isOverdue(m) ? t("Quá hạn") : '', s: 6 }, { v: m.photoIds.length, s: 5 },
-      { v: m.created ? xSerialMs(m.created) : '', s: 4 }, { v: m.updated ? xSerialMs(m.updated) : '', s: 4 }]));
-    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 10, 8, 12, 12];
+      { v: m.created ? xSerialMs(m.created) : '', s: 4 }, { v: m.updated ? xSerialMs(m.updated) : '', s: 4 }, { v: m.byName || m.by || '', s: 2 }]));
+    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 10, 8, 12, 12, 20];
     const list = { name: t("Danh sách"), xml: xlsxSheet(rows, { widths }), filterRef: `$A$1:$${xCol(head.length - 1)}$${rows.length}` };
     // summary sheet
     const info = [[{ v: t("Danh sách điểm ghi nhận hiện trường"), s: 7 }], [],
@@ -2406,7 +2481,10 @@ async function restoreBackup(file) {
 $('#inBackup').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreBackup(f); });
 
 async function renumber() {
-  const nRep = (await DB.byIdx('reports', 'projectId', S.project.id)).length;
+  const team = Cloud.isCloud(S.project.id);
+  if (team && !Cloud.isManager(S.project.id)) { modal({ title: t("Không đánh số lại được"), html: t("Trong dự án nhóm, chỉ người <b>Quản lý</b> được đánh số lại.") }); return; }
+  if (team && (!navigator.onLine || S.markers.some(m => m.n == null))) { modal({ title: t("Không đánh số lại được"), html: t("Cần có mạng và tất cả điểm đã được máy chủ cấp số.") }); return; }
+  const nRep = (await DB.byIdx('reports', 'projectId', S.project.id)).length || (S.project.reported ? 1 : 0);
   if (nRep) {
     modal({ title: t("Không đánh số lại được"), html: t("Dự án đã xuất <b>{0} báo cáo</b>. Nếu đánh số lại, mã điểm trong các báo cáo đã gửi các bên sẽ không còn khớp với app.<br><br>Điểm mới vẫn được đánh số tiếp theo bình thường. Nếu thật sự cần đánh số lại, hãy xóa các báo cáo trong mục <b>Báo cáo đã xuất</b> trước.", [nRep]) });
     return;
@@ -2417,7 +2495,220 @@ async function renumber() {
     const ms = S.markers.filter(m => m.cat === c).sort((a, b) => dOrder(a.drawingId) - dOrder(b.drawingId) || a.page - b.page || (b.y - a.y) || (a.x - b.x));
     for (let i = 0; i < ms.length; i++) if (ms[i].n !== i + 1) { ms[i].n = i + 1; await saveMarker(ms[i]); }
   }
+  if (team) { const cnt = {}; CAT_KEYS.forEach(c => { cnt[c] = S.markers.filter(m => m.cat === c).length; }); await Cloud.setCounters(S.project.id, cnt).catch(e => toast(e.message)); }
   renderMarks(); toast(t("Đã đánh số lại"));
+}
+
+/* ======================= TEAM WORK (v2.6) ======================= */
+async function doSignIn() {
+  try { await Cloud.signIn(); }
+  catch (e) { if (!/popup-closed|cancelled-popup/.test(e.code || e.message || '')) modal({ title: t("Không đăng nhập được"), html: esc(e.message || e) }); }
+}
+async function doSignOut() {
+  const n = await Cloud.pending();
+  if (!await confirmBox(t("Đăng xuất?"), t("Các dự án nhóm sẽ được gỡ khỏi máy này (dữ liệu vẫn còn trên máy chủ, đăng nhập lại là có).") +
+    (n ? '<br><br>' + t("<b>{0} thay đổi chưa gửi được</b> lên máy chủ sẽ bị mất.", [n]) : ''), t("Đăng xuất"), !!n)) return;
+  if (S.project && Cloud.isCloud(S.project.id)) { while (layers.length) { closeLayer(); await sleep(30); } }
+  await Cloud.signOut();
+}
+function renderAcct() {
+  const box = $('#acctBox'); if (!box) return;
+  if (!Cloud.enabled) { box.hidden = true; return; }
+  const u = Cloud.user; box.hidden = false;
+  box.innerHTML = u
+    ? `<div class="acct-in"><span class="av">${esc((u.name || u.email)[0].toUpperCase())}</span><div class="who"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div><span class="sync-st" id="homeSync"></span></div>`
+    : `<div class="acct-out"><svg><use href="#i-users"/></svg><p>${esc(t("Đăng nhập Google để làm việc nhóm: cùng đánh dấu trên một dự án, phân quyền thành viên, khôi phục phiên bản theo ngày."))}</p><button class="btn primary" id="acctIn">${esc(t("Đăng nhập"))}</button></div>`;
+  $('#acctIn') && ($('#acctIn').onclick = doSignIn);
+  renderSync();
+}
+let syncSeq = 0;
+async function renderSync() {
+  const my = ++syncSeq, st = Cloud.status();
+  const pid = S.project && Cloud.isCloud(S.project.id) ? S.project.id : null;
+  const nAll = st.state === 'off' ? 0 : await Cloud.pending(), nP = pid ? await Cloud.pending(pid) : 0;
+  if (my !== syncSeq) return;
+  const txt = n => ({
+    signedout: t("Chưa đăng nhập – thay đổi sẽ được gửi khi đăng nhập"),
+    offline: n ? t("Mất mạng – {0} thay đổi chờ gửi", [n]) : t("Mất mạng – vẫn làm việc bình thường"),
+    syncing: t("Đang đồng bộ…") + (n ? ` (${n})` : ''),
+    error: t("Lỗi đồng bộ – sẽ thử lại: {0}", [st.msg || '']),
+    ok: n ? t("Chờ gửi {0} thay đổi", [n]) : t("Đã đồng bộ"),
+  }[st.state] || '');
+  const cls = { ok: 'ok', syncing: 'busy', offline: 'warn', signedout: 'warn', error: 'err' }[st.state] || '';
+  const hs = $('#homeSync'); if (hs) { hs.className = 'sync-st ' + cls; hs.textContent = st.state === 'off' ? '' : txt(nAll); }
+  const bar = $('#pjSync'); if (!bar) return;
+  bar.hidden = !pid;
+  if (pid) { bar.className = 'sync-bar ' + cls; bar.innerHTML = `<svg><use href="#i-cloud"/></svg><span>${esc(txt(nP))}</span>` + (st.state === 'signedout' ? `<button class="link-btn" id="syncIn">${esc(t("Đăng nhập"))}</button>` : ''); $('#syncIn') && ($('#syncIn').onclick = doSignIn); }
+}
+/** keep in-memory objects in step with fields the sync layer wrote (number handed out, version uploaded…) */
+function patchMem(store, id, patch) {
+  let o = null;
+  if (store === 'markers') o = S.markers.find(m => m.id === id);
+  else if (store === 'drawings') o = S.drawings.find(d => d.id === id);
+  else if (store === 'photos') o = S.photos.get(id);
+  else if (store === 'projects' && S.project?.id === id) o = S.project;
+  if (o) Object.assign(o, patch);
+}
+let remoteTimer = null;
+function onRemote(pid, store, recs, dels) {
+  if (S.project?.id === pid) {
+    if (store === 'markers') {
+      for (const r of recs) { const ex = S.markers.find(m => m.id === r.id); if (ex) Object.assign(ex, r); else S.markers.push(r); }
+      if (dels.length) {
+        S.markers = S.markers.filter(m => !dels.includes(m.id));
+        if (S.cur && dels.includes(S.cur.id)) { S.cur = null; if (hasLayer('sheet')) closeLayer('sheet'); toast(t("Điểm đang xem đã bị người khác xóa")); }
+      }
+    } else if (store === 'drawings') {
+      for (const r of recs) { const ex = S.drawings.find(d => d.id === r.id); if (ex) Object.assign(ex, r); else S.drawings.push(r); }
+      S.drawings.sort((a, b) => a.created - b.created);
+      if (dels.length) {
+        S.drawings = S.drawings.filter(d => !dels.includes(d.id)); S.markers = S.markers.filter(m => !dels.includes(m.drawingId));
+        if (S.drawing && dels.includes(S.drawing.id)) { closeLayer('viewer'); toast(t("Bản vẽ đã bị người khác xóa")); }
+      }
+      recs.forEach(r => { const u = urlCache.get('dt' + r.id); if (u) { URL.revokeObjectURL(u); urlCache.delete('dt' + r.id); } });
+    } else if (store === 'photos') {
+      for (const r of recs) {
+        const ex = S.photos.get(r.id); if (ex) Object.assign(ex, r); else S.photos.set(r.id, r);
+        ['t', 'f'].forEach(k => { const u = urlCache.get(k + r.id); if (u) { URL.revokeObjectURL(u); urlCache.delete(k + r.id); } });
+      }
+      dels.forEach(id => S.photos.delete(id));
+    }
+  }
+  clearTimeout(remoteTimer); remoteTimer = setTimeout(refreshUI, 150);
+}
+function refreshUI() {
+  if ($('#home').classList.contains('active')) { renderHome(); return; }
+  if (!S.project) return;
+  if ($('#project').classList.contains('active')) renderProject();
+  if (S.drawing && S.base) {
+    renderMarks(); updateCounts(); updateFilterUI();
+    if (!$('#listPanel').hidden) renderList();
+    if (S.cur && !sheet.hidden) {
+      const m = S.cur, focus = document.activeElement;
+      [['#shTitle', 'title'], ['#shNote', 'note'], ['#shOwner', 'owner'], ['#shDue', 'due']].forEach(([sel, k]) => { if ($(sel) !== focus) $(sel).value = m[k] || ''; });
+      paintSheet(); if (!$('#shExtra').contains(focus)) renderExtra(); renderSheetPhotos();
+    }
+  }
+  if (!$('#photoViewer').hidden && PV.m) showPV();
+}
+async function onProjects() {
+  if (S.project) {
+    const p = await DB.get('projects', S.project.id);
+    if (p) { Object.assign(S.project, p); if ($('#project').classList.contains('active')) renderProject(); if (S.cur && !sheet.hidden) paintSheet(); if (S.drawing) $('#btnAdd').hidden = !Cloud.canCreate(p.id); }
+  }
+  if ($('#home').classList.contains('active')) renderHome();
+  renderAcct();
+}
+async function onGone(pid, why) {
+  if (S.project?.id !== pid) { if ($('#home').classList.contains('active')) renderHome(); return; }
+  while (layers.length) { closeLayer(); await sleep(40); }
+  modal({ title: t("Dự án không còn trên máy này"), html: why === 'deleted' ? t("Người tạo đã xóa dự án nhóm này.") : t("Anh/chị không còn là thành viên của dự án này.") });
+}
+async function reloadProject() {
+  const pid = S.project.id;
+  S.project = await DB.get('projects', pid);
+  S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created);
+  S.markers = await DB.byIdx('markers', 'projectId', pid);
+  S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
+}
+async function shareDialog() {
+  if (!Cloud.user) {
+    if (!await confirmBox(t("Đăng nhập Google"), t("Cần đăng nhập Google để chia sẻ dự án với nhóm."), t("Đăng nhập"))) return;
+    await doSignIn(); for (let i = 0; i < 20 && !Cloud.user; i++) await sleep(250);
+    if (!Cloud.user) return;
+  }
+  const p = S.project;
+  if (!await confirmBox(t("Chia sẻ dự án với nhóm?"), t("Dự án <b>{0}</b> (bản vẽ, điểm ghi nhận, ảnh) sẽ được đưa lên máy chủ. Sau đó anh/chị mời thành viên bằng email Google và phân quyền.<br><br>• Từ nay <b>mã điểm do máy chủ cấp</b> để không bị trùng giữa các máy; điểm tạo lúc mất mạng tạm hiện dạng VM-? cho tới khi có mạng.<br>• Mỗi ngày có thay đổi, app <b>tự lưu một phiên bản</b> (giữ 90 ngày) để khôi phục khi cần.", [esc(p.name)]), t("Chia sẻ"))) return;
+  busy(t("Đang chia sẻ dự án…"));
+  try { await Cloud.shareProject(p.id); await reloadProject(); }
+  catch (e) { unbusy(); console.error(e); modal({ title: t("Không chia sẻ được"), html: esc(e.message || e) }); return; }
+  unbusy(); renderProject(); toast(t("Đã chia sẻ – bản vẽ và ảnh đang được gửi lên máy chủ"), 4000);
+  membersDialog();
+}
+async function deleteTeamProject(p) {
+  if (p.ownerEmail !== Cloud.user?.email) { modal({ title: t("Không xóa được"), html: t("Chỉ người tạo dự án nhóm (<b>{0}</b>) mới xóa được dự án. Nếu không cần nữa, nhờ người quản lý gỡ anh/chị khỏi danh sách thành viên.", [esc(p.ownerEmail || '')]) }); return false; }
+  if (!await confirmBox(t("Xóa dự án nhóm?"), t("Xóa <b>{0}</b> cho <b>tất cả thành viên</b>. Không thể hoàn tác.<br><br>Nên <b>sao lưu (.pmk)</b> trước khi xóa.", [esc(p.name)]), t("Xóa"), true)) return false;
+  busy(t("Đang xóa…"));
+  try { await Cloud.deleteProject(p.id); } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return false; }
+  unbusy(); toast(t("Đã xóa dự án")); if ($('#home').classList.contains('active')) renderHome(); return true;
+}
+async function membersDialog() {
+  const pid = S.project.id, mgr = Cloud.isManager(pid), me = Cloud.user?.email;
+  if (!navigator.onLine) { modal({ title: t("Thành viên & phân quyền"), html: t("Cần có mạng để xem và sửa danh sách thành viên.") }); return; }
+  busy(t("Đang tải…"));
+  let info; try { info = await Cloud.members(pid); } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return; }
+  unbusy(); if (!info) return;
+  const roleOpts = sel => Object.keys(ROLES).map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${esc(t(ROLES[r]))}</option>`).join('');
+  const invite = email => t("Mời anh/chị tham gia dự án “{0}” trên app Đánh dấu PDF.\n1. Mở {1} (nên cài app vào màn hình chính).\n2. Bấm Đăng nhập, chọn tài khoản Google {2}.\n3. Dự án sẽ hiện trong danh sách.", [S.project.name, location.origin + location.pathname, email]);
+  const paint = box => {
+    const rows = Object.entries(info.roles).sort((a, b) => (b[0] === info.ownerEmail) - (a[0] === info.ownerEmail) || a[0].localeCompare(b[0]));
+    box.innerHTML = `<div class="mem-list">${rows.map(([e, r]) => `<div class="mem"><div class="who"><b>${esc(e)}</b><small>${e === info.ownerEmail ? esc(t("Người tạo dự án")) : ''}${e === me ? esc(t(" (tôi)")) : ''}</small></div>` +
+      (mgr && e !== info.ownerEmail ? `<select data-e="${esc(e)}">${roleOpts(r)}</select><button class="icon-btn dark" data-del="${esc(e)}" aria-label="${esc(t("Gỡ"))}"><svg><use href="#i-close"/></svg></button>` : `<span class="role-tag">${esc(t(ROLES[r]))}</span>`) + `</div>`).join('')}</div>` +
+      (mgr ? `<div class="mem-add"><input type="email" id="memEmail" placeholder="${esc(t("Email Google của thành viên"))}" autocomplete="off"><select id="memRole">${roleOpts('contrib')}</select><button class="btn primary" id="memAdd">${esc(t("Thêm"))}</button></div>` : '') +
+      `<div class="role-help">${Object.keys(ROLES).map(r => `<div><b>${esc(t(ROLES[r]))}</b>: ${esc(t(ROLE_HINT[r]))}</div>`).join('')}</div>`;
+    const run = async (email, role, msg) => {
+      busy(t("Đang lưu…"));
+      try { info.roles = await Cloud.setMember(pid, email, role); S.project.roles = info.roles; unbusy(); toast(msg); paint(box); return true; }
+      catch (e) { unbusy(); toast(e.message || String(e), 4000); paint(box); return false; }
+    };
+    box.querySelectorAll('select[data-e]').forEach(sl => sl.onchange = () => run(sl.dataset.e, sl.value, t("Đã đổi quyền")));
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (await confirmBox(t("Gỡ thành viên?"), t("<b>{0}</b> sẽ không còn thấy dự án này.", [esc(b.dataset.del)]), t("Gỡ"), true)) { await run(b.dataset.del, null, t("Đã gỡ thành viên")); membersDialog(); } });
+    const add = $('#memAdd', box);
+    if (add) add.onclick = async () => {
+      const email = $('#memEmail', box).value.trim().toLowerCase(); if (!email) { $('#memEmail', box).focus(); return; }
+      if (await run(email, $('#memRole', box).value, t("Đã thêm {0}", [email]))) {
+        const msg = invite(email);
+        const ok = await modal({ title: t("Gửi lời mời"), html: t("Đã thêm <b>{0}</b>. Gửi cho người này lời nhắn dưới đây (Zalo, email…) để họ biết cách vào dự án:", [esc(email)]) + `<pre class="invite">${esc(msg)}</pre>`,
+          buttons: [{ label: t("Đóng"), value: false }, { label: navigator.share ? t("Gửi…") : t("Sao chép"), value: true, cls: 'primary' }] });
+        if (ok) { if (navigator.share) navigator.share({ text: msg }).catch(() => {}); else { try { await navigator.clipboard.writeText(msg); toast(t("Đã sao chép")); } catch {} } }
+        membersDialog();
+      }
+    };
+  };
+  modal({ title: t("Thành viên & phân quyền"), cls: 'mem-dlg', html: '<div id="memBox"></div>', buttons: [{ label: t("Đóng"), value: false }], onOpen: box => paint($('#memBox', box)) });
+}
+const SNAP_REASON = { auto: 'Tự động', manual: 'Lưu thủ công', 'before-restore': 'Trước khi khôi phục' };
+async function versionsDialog() {
+  const pid = S.project.id, mgr = Cloud.isManager(pid);
+  if (!navigator.onLine) { modal({ title: t("Phiên bản & khôi phục"), html: t("Cần có mạng để xem các phiên bản.") }); return; }
+  busy(t("Đang tải danh sách phiên bản…"));
+  let list; try { list = await Cloud.listSnapshots(pid); } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return; }
+  unbusy();
+  let sel = list[0]?.id || null;
+  const row = v => `<label class="snap ${v.id === sel ? 'on' : ''}"><input type="radio" name="snap" value="${v.id}" ${v.id === sel ? 'checked' : ''} ${mgr ? '' : 'disabled'}>
+    <div><b>${esc(fmtDate(v.at))}</b> · ${esc(t(SNAP_REASON[v.reason] || v.reason))}<small>${esc(t("{0} điểm · {1} ảnh · {2} bản vẽ · dữ liệu đến {3} · {4}", [v.n?.m ?? 0, v.n?.p ?? 0, v.n?.d ?? 0, v.asOf ? fmtDate(v.asOf) : '—', v.byName || v.by || '']))}</small></div></label>`;
+  const btns = [{ label: t("Đóng"), value: false }, { label: t("Lưu phiên bản ngay"), value: 'save' }];
+  if (mgr && list.length) btns.push({ label: t("Khôi phục…"), value: () => sel && 'restore', cls: 'primary' });
+  const act = await modal({ title: t("Phiên bản & khôi phục"), cls: 'snap-dlg',
+    html: `<p class="dl-tip">${esc(t("Mỗi ngày có thay đổi, app tự lưu một phiên bản của cả dự án (giữ 90 ngày)."))} ${esc(mgr ? t("Chọn ngày để khôi phục cả dự án về trạng thái cuối ngày đó.") : t("Chỉ người quản lý được khôi phục."))}</p>` +
+      (mgr && list.length ? `<label class="fld"><span>${esc(t("Khôi phục về ngày"))}</span><input type="date" id="snapDay" max="${todayISO()}"></label><p class="dl-tip" id="snapPick"></p>` : '') +
+      `<div class="snap-list" id="snapList">${list.length ? list.map(row).join('') : `<p class="dl-tip">${esc(t("Chưa có phiên bản nào. Phiên bản đầu tiên được lưu khi có thành viên mở dự án vào ngày hôm sau, hoặc bấm “Lưu phiên bản ngay”."))}</p>`}</div>`,
+    buttons: btns,
+    onOpen: box => {
+      const repaint = () => { $('#snapList', box).querySelectorAll('.snap').forEach(l => l.classList.toggle('on', l.querySelector('input').value === sel)); const r = $('#snapList', box).querySelector(`input[value="${sel}"]`); if (r) { r.checked = true; r.closest('.snap').scrollIntoView({ block: 'nearest' }); } };
+      $('#snapList', box).querySelectorAll('input').forEach(i => i.onchange = () => { sel = i.value; repaint(); });
+      const day = $('#snapDay', box);
+      if (day) day.onchange = () => {
+        if (!day.value) return;
+        const end = dayStart(new Date(day.value + 'T00:00')) + DAY;
+        const c = list.filter(v => (v.asOf || v.at) < end).sort((a, b) => (b.asOf || 0) - (a.asOf || 0) || b.at - a.at)[0];
+        $('#snapPick', box).innerHTML = c ? t("Trạng thái cuối ngày {0} = phiên bản lúc <b>{1}</b> (đã chọn bên dưới).", [fmtISO(day.value), fmtDate(c.at)]) : t("Không có phiên bản nào chứa dữ liệu đến hết ngày {0}.", [fmtISO(day.value)]);
+        if (c) { sel = c.id; repaint(); }
+      };
+    } });
+  if (act === 'save') {
+    busy(t("Đang lưu phiên bản…"));
+    try { await Cloud.settle(pid); await Cloud.makeSnapshot(pid); unbusy(); toast(t("Đã lưu phiên bản")); } catch (e) { unbusy(); modal({ title: t("Lỗi"), html: esc(e.message || e) }); return; }
+    versionsDialog(); return;
+  }
+  if (act !== 'restore') return;
+  const v = list.find(x => x.id === sel); if (!v) return;
+  if (!await confirmBox(t("Khôi phục dự án?"), t("Đưa <b>toàn bộ dự án</b> về phiên bản lúc <b>{0}</b> (dữ liệu đến {1}) cho tất cả thành viên:<br>• Điểm, ảnh, bản vẽ thêm sau thời điểm đó sẽ bị gỡ.<br>• Điểm bị xóa sau thời điểm đó sẽ hiện lại, nội dung sửa sẽ trở về như cũ.<br><br>App lưu bản hiện tại thành một phiên bản trước khi khôi phục, nên vẫn khôi phục ngược lại được.", [fmtDate(v.at), v.asOf ? fmtDate(v.asOf) : '—']), t("Khôi phục"), true)) return;
+  busy(t("Đang khôi phục…"));
+  try {
+    const r = await Cloud.restoreSnapshot(pid, v.id, txt => { $('#busyText').textContent = txt; });
+    unbusy(); toast(t("Đã khôi phục – {0} mục thay đổi", [r.changed]), 4000);
+  } catch (e) { unbusy(); console.error(e); modal({ title: t("Khôi phục lỗi"), html: esc(e.message || e) }); }
 }
 
 /* ======================= WIRING ======================= */
@@ -2445,8 +2736,8 @@ $('#btnViewMenu').onclick = () => menu([
   { label: t("Xuất danh sách Excel (.xlsx)"), icon: 'i-list', action: exportXlsx },
   { label: t("Tải ảnh hiện trường"), icon: 'i-dl', action: () => photosDialog(true) },
   '-',
-  { label: t("Đánh số lại các điểm"), icon: 'i-pin', action: renumber },
-  { label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(S.drawing) },
+  ...(!Cloud.isCloud(S.project.id) || Cloud.isManager(S.project.id) ? [{ label: t("Đánh số lại các điểm"), icon: 'i-pin', action: renumber }] : []),
+  ...(Cloud.canManageDwg(S.project.id) ? [{ label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(S.drawing) }] : []),
   { label: t("Hướng dẫn sử dụng"), icon: 'i-search', action: showHelp },
 ]);
 function langDialog() {
@@ -2461,13 +2752,15 @@ $('#btnLang').onclick = langDialog;
 if (getLang() === 'zh') setTimeout(() => ['NotoSansSC-Regular.ttf', 'NotoSansSC-Bold.ttf'].forEach(f => fetch(f).catch(() => {})), 8000);
 $('#langCode').textContent = { vi: 'VI', en: 'EN', zh: '中文' }[getLang()];
 $('#btnHomeMenu').onclick = () => menu([
+  ...(Cloud.enabled ? [Cloud.user ? { label: t("Đăng xuất ({0})", [Cloud.user.email]), icon: 'i-users', action: doSignOut } : { label: t("Đăng nhập Google (làm việc nhóm)"), icon: 'i-users', action: doSignIn }] : []),
   { label: t("Ngôn ngữ") + ' · Language · 语言', icon: 'i-globe', action: langDialog },
   { label: t("Khôi phục từ file sao lưu (.pmk)"), icon: 'i-export', action: () => $('#inBackup').click() },
   { label: t("Cài app lên màn hình chính"), icon: 'i-plus', action: showInstallHelp },
   { label: t("Hướng dẫn sử dụng"), icon: 'i-search', action: showHelp },
 ]);
 function showHelp() {
-  modal({ title: t("Hướng dẫn nhanh"), html: t("<ol>\n    <li>Tạo <b>dự án</b> và khai báo: mã dự án, chủ đầu tư, đơn vị lập, logo, các bên ký. Mỗi dự án dùng thông tin riêng.</li>\n    <li><b>Thêm bản vẽ PDF</b> vào dự án (chọn được nhiều file một lúc).</li>\n    <li>Trong bản vẽ bấm <b>Đánh dấu</b> → chọn <b>loại</b> (vướng mắc, phát sinh, thay đổi…) và <b>kiểu</b>: điểm, vùng, vùng mây hoặc mũi tên → chạm/kéo trên bản vẽ.</li>\n    <li>Mỗi loại có <b>ký hiệu riêng</b>, màu thể hiện <b>trạng thái</b>. Vướng mắc và Phát sinh có quy trình trạng thái riêng.</li>\n    <li>Nhập tiêu đề, ghi chú, phụ trách, hạn xử lý; chụp hoặc chọn ảnh hiện trường.</li>\n    <li><b>Bộ lọc</b> theo loại, trạng thái, phụ trách, quá hạn – áp dụng cho bản vẽ và danh sách.</li>\n    <li><b>Lập báo cáo PDF</b>: chọn loại, bản vẽ, trạng thái → bìa, bảng tổng hợp, ký xác nhận, phụ lục bản vẽ và ảnh. Số báo cáo tự tăng.</li>\n    <li><b>Sao lưu .pmk</b> để chuyển dự án sang máy khác hoặc gửi đồng nghiệp.</li></ol>") });
+  modal({ title: t("Hướng dẫn nhanh"), html: t("<ol>\n    <li>Tạo <b>dự án</b> và khai báo: mã dự án, chủ đầu tư, đơn vị lập, logo, các bên ký. Mỗi dự án dùng thông tin riêng.</li>\n    <li><b>Thêm bản vẽ PDF</b> vào dự án (chọn được nhiều file một lúc).</li>\n    <li>Trong bản vẽ bấm <b>Đánh dấu</b> → chọn <b>loại</b> (vướng mắc, phát sinh, thay đổi…) và <b>kiểu</b>: điểm, vùng, vùng mây hoặc mũi tên → chạm/kéo trên bản vẽ.</li>\n    <li>Mỗi loại có <b>ký hiệu riêng</b>, màu thể hiện <b>trạng thái</b>. Vướng mắc và Phát sinh có quy trình trạng thái riêng.</li>\n    <li>Nhập tiêu đề, ghi chú, phụ trách, hạn xử lý; chụp hoặc chọn ảnh hiện trường.</li>\n    <li><b>Bộ lọc</b> theo loại, trạng thái, phụ trách, quá hạn – áp dụng cho bản vẽ và danh sách.</li>\n    <li><b>Lập báo cáo PDF</b>: chọn loại, bản vẽ, trạng thái → bìa, bảng tổng hợp, ký xác nhận, phụ lục bản vẽ và ảnh. Số báo cáo tự tăng.</li>\n    <li><b>Sao lưu .pmk</b> để chuyển dự án sang máy khác hoặc gửi đồng nghiệp.</li></ol>") +
+    (Cloud.enabled ? t("<p><b>Làm việc nhóm:</b> đăng nhập Google → mở dự án → menu ⋮ → <b>Làm việc nhóm</b> → mời thành viên bằng email. Mọi người cùng đánh dấu trên một dự án; mỗi ngày app tự lưu một phiên bản để người quản lý khôi phục khi cần. Bộ lọc có thêm mục <b>Người tạo</b>.</p>") : '') });
 }
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; renderInstallBox(); });
@@ -2509,5 +2802,6 @@ if ('launchQueue' in window) {
 }
 history.replaceState({ layer: 'home', n: 0 }, '');
 renderHome();
+Cloud.init({ raw: RAW, hooks: { onRemote, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem } }).then(on => { if (on) { renderAcct(); renderHome(); } });
 renderInstallBox();
 setTimeout(() => (window.requestIdleCallback || (f => f()))(() => loadPdfLib().catch(() => {})), 4000);
