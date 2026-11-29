@@ -144,6 +144,7 @@
     <button class="tool badge-tool" id="btnFilter" aria-label="Bộ lọc"><svg><use href="#i-filter"/></svg><span id="filterDot" hidden></span></button>
     <button class="tool" id="btnThumbs" aria-label="Hiện ảnh trên bản vẽ"><svg><use href="#i-image"/></svg></button>
     <button class="tool" id="btnFit" aria-label="Xem toàn trang"><svg><use href="#i-fit"/></svg></button>
+    <button class="tool" id="btnQuick" aria-label="Tick nhanh" hidden><svg><use href="#k-tick"/></svg></button>
     <button class="fab" id="btnAdd"><svg><use href="#i-pin"/></svg><span>Đánh dấu</span></button>
   </div>
 </section>
@@ -164,7 +165,9 @@
   <div class="sheet-body">
     <p class="ro-note" id="shRo" hidden></p>
     <div class="cat-row" id="shCats"></div>
+    <div class="work-row" id="shWorkRow" hidden></div>
     <div class="status-row" id="shStatus"></div>
+    <div class="steps-box" id="shSteps" hidden></div>
     <div class="row2">
       <label class="fld"><span>Phụ trách</span><input id="shOwner" type="text" list="ownerList" placeholder="Đơn vị / người xử lý" autocomplete="off"></label>
       <label class="fld due"><span>Hạn xử lý</span><input id="shDue" type="date"></label>
@@ -355,6 +358,7 @@
   <button class="cam-sys" id="camSystem">Dùng ứng dụng camera của máy</button>
 </div>
 <div id="toast" class="toast"></div>
+<div id="snack" class="snack" hidden><span id="snackTxt"></span><button id="snackBtn"></button></div>
 <div id="busy" class="busy" hidden><div class="busy-box"><div class="spinner"></div><div id="busyText">Đang xử lý…</div></div></div>
 
 <input type="file" id="inPdf" accept="application/pdf,.pdf" multiple hidden>

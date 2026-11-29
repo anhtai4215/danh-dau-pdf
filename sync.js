@@ -13,7 +13,8 @@ export const ROLE_HINT = {
   contrib: 'Tạo điểm, chỉ sửa điểm do mình tạo',
   viewer: 'Chỉ xem và xuất báo cáo',
 };
-const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo'];
+const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works'];
+const MANAGER_ONLY_P = ['works']; // v2.8: danh sách công tác thi công – chỉ Quản lý dự án được sửa
 const COLLS = ['drawings', 'markers', 'photos'];
 const KEEP_DAYS = 90, DAY = 864e5;
 const pad2 = n => String(n).padStart(2, '0');
@@ -123,6 +124,10 @@ export const Cloud = {
     return r === 'manager' || r === 'editor' || (r === 'contrib' && !!C.user && (m.by || '') === C.user.email);
   },
   isManager: pid => C.pids.has(pid) && C.roles.get(pid) === 'manager',
+  /** v2.8: tick bước thi công (điểm Hiện trạng) – mọi thành viên trừ Chỉ xem, trên mọi điểm */
+  canTick: pid => !C.pids.has(pid) || ['manager', 'editor', 'contrib'].includes(C.roles.get(pid)),
+  /** v2.8: sửa danh sách công tác thi công – dự án cá nhân, hoặc Quản lý dự án nhóm */
+  canEditWorks: pid => !C.pids.has(pid) || C.roles.get(pid) === 'manager',
   async signIn() { if (!C.A) throw new Error(t("Chưa cài đặt máy chủ Firebase")); await C.A.signIn(); },
   async signOut() { await C.A?.signOut(); },
   /** called by the app after every local write of a synced store */
@@ -348,7 +353,10 @@ async function pushProject(pid) {
   const role = C.roles.get(pid);
   const res = await C.A.updateProject(pid, srv => {
     const patch = {};
-    if (role === 'manager' || role === 'editor') for (const k of SHARED_P) if ((rec[k] ?? '') !== (srv[k] ?? '')) patch[k] = rec[k] ?? '';
+    if (role === 'manager' || role === 'editor') for (const k of SHARED_P) {
+      if (MANAGER_ONLY_P.includes(k) && role !== 'manager') continue;
+      if (stable(rec[k] ?? '') !== stable(srv[k] ?? '')) patch[k] = rec[k] ?? '';
+    }
     if ((rec.seq || 1) > (srv.seq || 1)) patch.seq = rec.seq;
     if (rec.reported && !srv.reported) patch.reported = true;
     if (Object.keys(patch).length) patch.updated = Date.now();

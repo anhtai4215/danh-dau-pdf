@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.7.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.8.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -119,3 +119,13 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.8.0 – Hạng mục thi công (loại Hiện trạng)
+- **Khai báo công tác** (chỉ **Quản lý dự án**; dự án cá nhân: chủ máy): menu ⋮ của dự án → **Công tác thi công**. Mỗi công tác là một chuỗi bước làm theo thứ tự, VD *Cửa nhôm kính*: Lắp khung → Vào kính → Bơm keo → Vệ sinh & lắp phụ kiện; *Trần thạch cao*: Dựng khung → Bắn tấm → … Đổi tên, thêm, đổi thứ tự bước bất cứ lúc nào. Công tác đã có điểm dùng thì không xóa được, chỉ **Ngừng dùng** (ẩn khi ghi nhận mới, dữ liệu cũ giữ nguyên).
+- **Thẻ điểm Hiện trạng**: chọn **Công tác** → danh sách bước thay chỗ 3 nút trạng thái. Bấm **Xong bước này** (ngày mặc định hôm nay, sửa được); app ghi **ngày + người tick**. Bỏ tick một bước thì các bước sau cũng bỏ. Trạng thái tự tính: chưa bước nào = *Cần xử lý*, có bước = *Đang xử lý*, đủ bước = *Đã xong*. Điểm Hiện trạng mới tự chọn lại công tác dùng lần trước; chọn *Không theo dõi hạng mục* thì dùng như cũ.
+- **Người tick**: dự án nhóm lấy tên tài khoản Google; dự án cá nhân hỏi tên một lần (đổi ở menu ☰ màn hình chính → *Tên người tick*).
+- **Tick nhanh**: nút ✓ ở thanh dưới bản vẽ → chọn công tác → chạm ký hiệu Hiện trạng là xong bước kế tiếp (có nút **Hoàn tác**). Điểm của công tác khác bị làm mờ.
+- **Hiển thị / báo cáo**: nhãn tiến độ `2/4` cạnh ký hiệu trên bản vẽ và trong PDF xuất; báo cáo có dòng tiến độ trong bảng tổng hợp và danh sách từng bước (ngày – người) ở Phụ lục 2; Excel có thêm cột *Tiến độ thi công* và **mỗi công tác một sheet**, mỗi bước một cột.
+- **Bộ lọc**: thêm *Công tác thi công* và *Chưa xong bước…* (VD: các cửa chưa bơm keo).
+- Sao chép bản vẽ sang dự án khác: công tác của các điểm được chép theo (nếu anh có quyền sửa công tác ở dự án đích); chọn *Đặt lại trạng thái* thì xóa luôn các tick.
+- **Dự án nhóm:** cần dán lại `firestore.rules` bản 2.8 (xem đầu file HUONG-DAN-LAM-VIEC-NHOM.md). Mọi thành viên mở lại app để nhận bản 2.8.0.
