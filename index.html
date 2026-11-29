@@ -50,6 +50,9 @@
   <symbol id="k-point" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 13v6" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="20.5" r="1.6" fill="currentColor"/></symbol>
   <symbol id="k-rect" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/></symbol>
   <symbol id="k-cloud" viewBox="0 0 24 24"><path d="M4 9q0-3 3-3q1.5-2.5 4 0q1.5-2.5 4 0q3 0 3 3q2.5 1.5 0 3q2.5 1.5 0 3q0 3-3 3q-1.5 2.5-4 0q-1.5 2.5-4 0q-3 0-3-3q-2.5-1.5 0-3q-2.5-1.5 0-3z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="k-tick" viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.5L20 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-dup" viewBox="0 0 24 24"><rect x="3.5" y="7" width="11" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 4h11a1.5 1.5 0 011.5 1.5V17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 11v5M6.5 13.5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="k-arrow" viewBox="0 0 24 24"><path d="M5 19L18 6M18 6h-7M18 6v7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -86,15 +89,24 @@
     <div class="sync-bar" id="pjSync" hidden></div>
     <div class="bk-banner" id="pjBackup" hidden></div>
     <div class="pj-info" id="pjInfo"></div>
-    <div class="sec-title">Thống kê ghi nhận</div>
+    <div class="sec-title sec-row"><span>Thống kê ghi nhận</span><button class="link-btn" id="pjFilter"><svg><use href="#i-filter"/></svg><span>Bộ lọc</span><i id="pjFilterDot" hidden></i></button></div>
+    <div class="pj-fbar" id="pjFilterBar" hidden></div>
     <div class="cat-stats" id="pjStats"></div>
-    <div class="sec-title">Bản vẽ <small id="pjDwgCount"></small></div>
+    <div class="sec-title sec-row"><span>Bản vẽ <small id="pjDwgCount"></small></span><button class="link-btn" id="pjSelect"><svg><use href="#i-check"/></svg><span>Chọn</span></button></div>
     <div id="dwgList" class="proj-list"></div>
     <div id="emptyDwg" class="empty" hidden><p>Chưa có bản vẽ. Bấm <b>“Thêm bản vẽ PDF”</b>.</p></div>
     <div class="sec-title" id="rptTitle" hidden>Báo cáo đã xuất</div>
     <div id="rptList" class="rpt-list"></div>
   </main>
-  <div class="home-actions row2">
+  <div class="home-actions selbar" id="pjSelBar" hidden>
+    <div class="sel-top"><b id="pjSelCount"></b><button class="link-btn" id="pjSelAll">Chọn tất cả</button><button class="link-btn" id="pjSelDone">Xong</button></div>
+    <div class="sel-btns">
+      <button class="btn" id="pjSelReport"><svg><use href="#i-export"/></svg> Báo cáo</button>
+      <button class="btn" id="pjSelDup"><svg><use href="#i-dup"/></svg> Nhân bản</button>
+      <button class="btn primary" id="pjSelCopy"><svg><use href="#i-copy"/></svg> Sao chép…</button>
+    </div>
+  </div>
+  <div class="home-actions row2" id="pjActions">
     <button class="btn big2" id="pjReport"><svg><use href="#i-export"/></svg> Lập báo cáo</button>
     <button class="btn primary big2" id="pjAddDwg"><svg><use href="#i-plus"/></svg> Thêm bản vẽ PDF</button>
   </div>
@@ -179,7 +191,7 @@
 <div id="listPanel" class="panel" hidden>
   <header class="topbar">
     <button class="icon-btn" id="lpClose" aria-label="Đóng"><svg><use href="#i-back"/></svg></button>
-    <h2>Danh sách</h2>
+    <h2 id="lpTitle">Danh sách</h2>
     <button class="icon-btn badge-tool" id="lpFilter" aria-label="Bộ lọc"><svg><use href="#i-filter"/></svg><span id="lpFilterDot" hidden></span></button>
     <button class="btn primary sm-btn" id="lpReport"><svg><use href="#i-export"/></svg> Báo cáo</button>
   </header>
@@ -246,6 +258,7 @@
       <label class="fld"><span>Trạng thái</span><select id="rpSt">
         <option value="all">Tất cả</option><option value="open">Chưa xong (đang mở)</option><option value="closed">Đã xong / đã đóng</option>
       </select></label>
+      <label class="ck" id="rpFiltRow" hidden><input type="checkbox" id="rpFilt"><span>Chỉ lấy các điểm theo bộ lọc đang dùng: <b id="rpFiltTxt"></b></span></label>
       <div class="fld"><span>Bản vẽ</span><div id="rpDwgs" class="dwg-checks"></div></div>
       <p class="rp-count" id="rpCount"></p>
     </section>

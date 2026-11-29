@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.6.1';
+const APP_VERSION = '2.7.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -61,7 +61,10 @@ function mapStatus(oldSt, newCat) {
   const open = fl.filter(s => !ST[s].closed);
   return open[Math.min(i, open.length - 1)];
 }
-const KINDS = { point: 'Điểm', rect: 'Vùng', cloud: 'Vùng mây', arrow: 'Mũi tên' };
+const KINDS = { point: 'Điểm', rect: 'Vùng', cloud: 'Vùng mây', arrow: 'Mũi tên', tick: 'Dấu tick' };
+/* v2.7: dấu tick ✓ – lưu như một khung (x,y)–(x2,y2); nét tick vẽ trong khung, to/nhỏ theo khung (khớp ô bảng trên bản vẽ) */
+const tickPts = poly => { const [x0, y0] = poly[0], w = poly[2][0] - x0, h = poly[2][1] - y0; return [[x0 + 0.12 * w, y0 + 0.55 * h], [x0 + 0.40 * w, y0 + 0.84 * h], [x0 + 0.90 * w, y0 + 0.14 * h]]; };
+const tickD = poly => 'M ' + tickPts(poly).map(q => q[0].toFixed(2) + ' ' + q[1].toFixed(2)).join(' L ');
 
 /* SVG path of a category shape centred at 0,0 (y down) with nominal radius r. */
 function shapeD(shape, r) {
@@ -268,6 +271,34 @@ function menu(items) {
   bd.onclick = e => { if (e.target === bd) bd.hidden = true; };
   bd.hidden = false;
 }
+/** v2.7: hàng chip cuộn ngang – trên máy tính kéo bằng chuột hoặc lăn chuột để xem hết (trên điện thoại vẫn vuốt như cũ). */
+function dragScroll(el) {
+  let st = null;
+  el.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0 && el.scrollWidth > el.clientWidth + 1) st = { x: e.clientX, sl: el.scrollLeft, moved: false, id: e.pointerId }; });
+  el.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    const dx = e.clientX - st.x;
+    if (!st.moved && Math.abs(dx) > 5) { st.moved = true; try { el.setPointerCapture(st.id); } catch {} el.classList.add('dragging'); }
+    if (st.moved) el.scrollLeft = st.sl - dx;
+  });
+  const end = () => {
+    if (st?.moved) { // nhả chuột sau khi kéo: không tính là bấm vào chip
+      el.classList.remove('dragging');
+      const stop = ev => { ev.stopPropagation(); ev.preventDefault(); };
+      el.addEventListener('click', stop, { capture: true, once: true });
+      setTimeout(() => el.removeEventListener('click', stop, { capture: true }), 60);
+    }
+    st = null;
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', () => { st = null; el.classList.remove('dragging'); });
+  el.addEventListener('wheel', e => {
+    if (el.scrollWidth <= el.clientWidth + 1) return;
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY; if (!d) return;
+    e.preventDefault(); el.scrollLeft += d;
+  }, { passive: false });
+}
+['#shCats', '#tbCats', '#tbKinds'].forEach(sel => dragScroll($(sel)));
 /* Back-button stack: Android back gesture closes the top layer. */
 const layers = [];
 function pushLayer(name, close) { layers.push({ name, close }); history.pushState({ layer: name, n: layers.length }, ''); }
@@ -362,7 +393,8 @@ const S = {
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '' },
+  filter: { cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '', dwgs: [] },
+  sel: null, // v2.7: Set id bản vẽ đang chọn ở màn hình dự án (null = không ở chế độ chọn)
 };
 try { S.showThumbs = localStorage.getItem('pm.thumbs') === '1'; const t = JSON.parse(localStorage.getItem('pm.tool') || 'null'); if (t && CATS[t.cat] && KINDS[t.kind]) S.tool = t; } catch {}
 const dwgName = id => S.drawings.find(d => d.id === id)?.name || '';
@@ -512,14 +544,14 @@ async function openProject(pid) {
     S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created);
     S.markers = await DB.byIdx('markers', 'projectId', pid);
     S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
-    S.filter = emptyFilter();
+    S.filter = emptyFilter(); S.sel = null;
     showScreen('project');
     if (!hasLayer('project')) pushLayer('project', closeProject);
     renderProject(); renderReports();
   } catch (e) { console.error(e); modal({ title: t("Lỗi"), html: esc(e.message || e) }); }
   finally { unbusy(); }
 }
-function closeProject() { S.project = null; S.drawings = []; S.markers = []; S.photos = new Map(); showScreen('home'); renderHome(); }
+function closeProject() { S.sel = null; S.project = null; S.drawings = []; S.markers = []; S.photos = new Map(); showScreen('home'); renderHome(); }
 function renderProject() {
   const p = S.project; if (!p) return;
   $('#pjName').textContent = p.name; $('#pjCode').textContent = [p.code, p.loc].filter(Boolean).join(' · ');
@@ -541,21 +573,67 @@ function renderProject() {
     $('#bkNow').onclick = () => backupProject(p.id);
     $('#bkLater').onclick = async () => { await setProjectField(p.id, { backupSnooze: Date.now() + DAY }); renderProject(); };
   }
+  // v2.7: thống kê theo bộ lọc của dự án; bấm vào một loại → danh sách các điểm của loại đó trong toàn dự án
+  if (S.filter.dwgs?.length) S.filter.dwgs = S.filter.dwgs.filter(id => S.drawings.some(d => d.id === id));
+  const fOn = filterActive(true), pool = fOn ? S.markers.filter(passProj) : S.markers;
+  $('#pjFilterDot').hidden = !fOn;
+  const fb = $('#pjFilterBar'); fb.hidden = !fOn;
+  if (fOn) {
+    fb.innerHTML = `<svg style="width:18px;height:18px;flex:none"><use href="#i-filter"/></svg><span>${esc(t("Lọc: {0} — {1}/{2} điểm", [filterSummary(true), pool.length, S.markers.length]))}</span><button id="pjfEdit">${esc(t("Sửa"))}</button><button id="pjfClear">${esc(t("Bỏ lọc"))}</button>`;
+    $('#pjfEdit').onclick = () => openFilter(true); $('#pjfClear').onclick = () => { S.filter = emptyFilter(); afterFilter(); };
+  }
   $('#pjStats').innerHTML = CAT_KEYS.map(c => {
-    const ms = S.markers.filter(m => m.cat === c), open = ms.filter(m => !isClosed(m)).length;
-    return `<div class="cat-stat ${ms.length ? '' : 'zero'}">${catIcon(c, ms.length ? (open ? '#e5484d' : '#16a34a') : '#94a3b8')}<div><b>${ms.length}</b> ${esc(t(CATS[c].name))}<small>${ms.length ? open + t(" chưa xong") : '—'}</small></div></div>`;
+    const ms = pool.filter(m => m.cat === c), open = ms.filter(m => !isClosed(m)).length, all = S.markers.filter(m => m.cat === c).length;
+    return `<button class="cat-stat ${ms.length ? '' : 'zero'}" data-c="${c}">${catIcon(c, ms.length ? (open ? '#e5484d' : '#16a34a') : '#94a3b8')}<div><b>${ms.length}${fOn && all !== ms.length ? `<small style="display:inline">/${all}</small>` : ''}</b> ${esc(t(CATS[c].name))}<small>${ms.length ? open + t(" chưa xong") : '—'}</small></div>${ms.length ? '<svg class="go"><use href="#i-right"/></svg>' : ''}</button>`;
   }).join('');
+  $('#pjStats').querySelectorAll('button').forEach(b => b.onclick = () => {
+    const c = b.dataset.c;
+    if (!pool.some(m => m.cat === c)) { toast(fOn ? t("Không có điểm {0} nào theo bộ lọc", [t(CATS[c].name)]) : t("Chưa có điểm {0} nào", [t(CATS[c].name)])); return; }
+    openProjList(c);
+  });
   $('#pjDwgCount').textContent = S.drawings.length ? `(${S.drawings.length})` : '';
   $('#emptyDwg').hidden = S.drawings.length > 0;
+  if (S.sel) for (const id of [...S.sel]) if (!S.drawings.some(d => d.id === id)) S.sel.delete(id);
+  $('#pjSelect').hidden = !S.drawings.length && !S.sel;
+  $('#pjSelect span').textContent = S.sel ? t("Xong") : t("Chọn");
+  renderSelBar();
   const list = $('#dwgList'); list.innerHTML = '';
   S.drawings.forEach(d => {
     const mk = S.markers.filter(m => m.drawingId === d.id), open = mk.filter(m => !isClosed(m)).length;
     const el = document.createElement('div'); el.className = 'proj'; el.setAttribute('role', 'button');
     el.innerHTML = t("<div class=\"th\" style=\"background-image:url('{0}')\"></div>\n      <div class=\"info\"><div class=\"name\">{1}</div><div class=\"meta\">{2} trang · {3} điểm{4}</div>\n      <div class=\"dots\">{5}</div></div>\n      <button class=\"icon-btn dark more\" aria-label=\"Tùy chọn\"><svg><use href=\"#i-more\"/></svg></button>", [blobURL('dt' + d.id, d.thumb), esc(d.name), d.pages, mk.length, mk.length ? t(" · {0} chưa xong", [open]) : '', CAT_KEYS.map(c => { const n = mk.filter(m => m.cat === c).length; return n ? `<span class="dot">${catIcon(c, '#64748b', 'cat-ic sm')}${n}</span>` : ''; }).join('')]);
-    el.onclick = e => { if (e.target.closest('.more')) drawingMenu(d); else openDrawing(d.id); };
+    if (S.sel) {
+      el.classList.add('selectable'); el.classList.toggle('picked', S.sel.has(d.id));
+      el.insertAdjacentHTML('afterbegin', '<span class="sel-ck"><svg><use href="#i-check"/></svg></span>');
+      el.onclick = () => { if (S.sel.has(d.id)) S.sel.delete(d.id); else S.sel.add(d.id); el.classList.toggle('picked', S.sel.has(d.id)); renderSelBar(); };
+    } else el.onclick = e => { if (e.target.closest('.more')) drawingMenu(d); else openDrawing(d.id); };
     list.appendChild(el);
   });
 }
+/* ---------- v2.7: chọn nhiều bản vẽ → báo cáo / nhân bản / sao chép sang dự án khác ---------- */
+function enterSel(firstId) {
+  if (S.sel) return;
+  S.sel = new Set(firstId ? [firstId] : []);
+  pushLayer('select', () => { S.sel = null; if (S.project) renderProject(); });
+  renderProject();
+}
+function renderSelBar() {
+  const on = !!S.sel;
+  $('#pjSelBar').hidden = !on; $('#pjActions').hidden = on;
+  if (!on) return;
+  const n = S.sel.size, all = S.drawings.length;
+  $('#pjSelCount').textContent = t("Đã chọn {0}/{1} bản vẽ", [n, all]);
+  $('#pjSelAll').textContent = n === all && all ? t("Bỏ chọn tất cả") : t("Chọn tất cả");
+  ['#pjSelReport', '#pjSelDup', '#pjSelCopy'].forEach(sel => { $(sel).disabled = !n; });
+  $('#pjSelDup').hidden = !Cloud.canManageDwg(S.project.id);
+}
+const selIds = () => S.drawings.filter(d => S.sel?.has(d.id)).map(d => d.id); // giữ thứ tự bản vẽ trong dự án
+$('#pjSelect').onclick = () => S.sel ? closeLayer('select') : enterSel();
+$('#pjSelDone').onclick = () => closeLayer('select');
+$('#pjSelAll').onclick = () => { if (S.sel.size === S.drawings.length) S.sel.clear(); else S.drawings.forEach(d => S.sel.add(d.id)); renderProject(); };
+$('#pjSelReport').onclick = () => openReport(selIds());
+$('#pjSelDup').onclick = () => copyDialog(selIds(), true);
+$('#pjSelCopy').onclick = () => copyDialog(selIds(), false);
 async function renderReports() {
   const box = $('#rptList'); if (!box || !S.project) return;
   const rs = (await DB.byIdx('reports', 'projectId', S.project.id)).sort((a, b) => b.created - a.created);
@@ -578,10 +656,18 @@ async function renderReports() {
   });
 }
 function drawingMenu(d) {
-  if (!Cloud.canManageDwg(S.project.id)) { menu([{ label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) }]); return; }
+  const can = Cloud.canManageDwg(S.project.id);
+  const common = [
+    { label: t("Lập báo cáo bản vẽ này"), icon: 'i-export', action: () => openReport([d.id]) },
+    ...(can ? [{ label: t("Nhân bản bản vẽ"), icon: 'i-dup', action: () => copyDialog([d.id], true) }] : []),
+    { label: t("Sao chép sang dự án khác…"), icon: 'i-copy', action: () => copyDialog([d.id], false) },
+    { label: t("Chọn nhiều bản vẽ"), icon: 'i-check', action: () => enterSel(d.id) },
+  ];
+  if (!can) { menu([{ label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) }, ...common]); return; }
   menu([
     { label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) },
     { label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(d) },
+    ...common,
     '-',
     { label: t("Xóa bản vẽ"), icon: 'i-trash', danger: true, action: async () => {
       const n = S.markers.filter(m => m.drawingId === d.id).length;
@@ -598,9 +684,120 @@ async function renameDrawing(d) {
   if (S.drawing?.id === d.id) $('#vTitle').textContent = n;
   renderProject();
 }
+/* ======================= v2.7: NHÂN BẢN / SAO CHÉP BẢN VẼ ======================= */
+/** Hộp chọn: chép tới đâu (dup = nhân bản trong dự án này), chép gì (chỉ bản vẽ / kèm điểm, ảnh, đặt lại trạng thái). */
+async function copyDialog(dids, dup) {
+  const src = S.project; if (!src || !dids.length) return;
+  if (dup && !Cloud.canManageDwg(src.id)) { toast(t("Bạn không có quyền thêm bản vẽ trong dự án này")); return; }
+  const ms = S.markers.filter(m => dids.includes(m.drawingId)), nPh = ms.reduce((a, m) => a + m.photoIds.length, 0);
+  let targets = [];
+  if (!dup) {
+    targets = (await DB.all('projects')).filter(p => p.id !== src.id && Cloud.canManageDwg(p.id) && !Cloud.isGone(p.id)).sort((a, b) => b.updated - a.updated);
+  }
+  let last = ''; try { last = localStorage.getItem('pm.copyTo') || ''; } catch {}
+  const opt = p => `<option value="${p.id}" ${p.id === last ? 'selected' : ''}>${esc(p.name)}${Cloud.isCloud(p.id) ? ' · ' + esc(t("nhóm")) : ''}</option>`;
+  const hasM = ms.length > 0;
+  const res = await modal({
+    title: dup ? t("Nhân bản bản vẽ") : t("Sao chép bản vẽ sang dự án khác"),
+    html: `<p class="cp-sum">${esc(t("{0} bản vẽ · {1} điểm đánh dấu · {2} ảnh", [dids.length, ms.length, nPh]))}</p>
+      ${dup ? '' : `<label class="fld"><span>${esc(t("Chép tới dự án"))}</span><select id="cpTo">${targets.map(opt).join('')}<option value="__new" ${targets.length ? '' : 'selected'}>${esc(t("＋ Dự án mới…"))}</option></select></label>`}
+      <label class="ck"><input type="radio" name="cpMode" value="dwg" ${dup || !hasM ? 'checked' : ''}><span>${t("<b>Chỉ bản vẽ</b> – không kèm điểm đánh dấu")}</span></label>
+      <label class="ck"><input type="radio" name="cpMode" value="marks" ${!dup && hasM ? 'checked' : ''} ${hasM ? '' : 'disabled'}><span>${t("<b>Bản vẽ + toàn bộ điểm đánh dấu</b>")}</span></label>
+      <div class="cp-sub" id="cpSub">
+        <label class="ck"><input type="checkbox" id="cpPh" ${nPh ? 'checked' : 'disabled'}><span>${esc(t("Kèm ảnh hiện trường ({0} ảnh)", [nPh]))}</span></label>
+        <label class="ck"><input type="checkbox" id="cpReset"><span>${esc(t("Đặt lại trạng thái về ban đầu (dùng làm bản theo dõi mới)"))}</span></label>
+      </div>
+      <p class="cp-note">${esc(t("Mã điểm được đánh số tiếp theo trong dự án đích (VD: dự án đã có VM-05 thì điểm chép sang bắt đầu từ VM-06)."))}</p>`,
+    buttons: [{ label: t("Hủy"), value: null }, { label: dup ? t("Nhân bản") : t("Sao chép"), cls: 'primary', value: () => ({
+      to: dup ? src.id : $('#cpTo').value, marks: $('input[name=cpMode]:checked').value === 'marks', photos: $('#cpPh').checked, reset: $('#cpReset').checked }) }],
+    onOpen: b => {
+      const sync = () => { const on = $('input[name=cpMode]:checked', b).value === 'marks'; $('#cpSub', b).style.opacity = on ? 1 : .4; $('#cpSub', b).querySelectorAll('input').forEach(i => { i.disabled = !on || (i.id === 'cpPh' && !nPh); }); };
+      b.querySelectorAll('input[name=cpMode]').forEach(r => r.onchange = sync); sync();
+    },
+  });
+  if (!res) return;
+  let dst = res.to;
+  if (dst === '__new') {
+    const name = await promptBox(t("Tên dự án mới"), src.name + t(" (bản sao)"));
+    if (!name) return;
+    const now = Date.now(), np = { id: uid(), name, code: '', loc: src.loc || '', owner: src.owner || '', to: src.to || '', company: src.company || '', logo: src.logo || '',
+      author: src.author || '', signers: src.signers || '', prefix: '', seq: 1, created: now, updated: now, rp: {} };
+    await DB.put('projects', np); dst = np.id;
+  }
+  try { if (!dup) localStorage.setItem('pm.copyTo', dst); } catch {}
+  let r;
+  try { r = await copyDrawings({ srcPid: src.id, dids, dstPid: dst, marks: res.marks, photos: res.marks && res.photos, reset: res.marks && res.reset, dup }); }
+  catch (e) { unbusy(); console.error(e); modal({ title: t("Không sao chép được"), html: esc(e.message || e) }); return; }
+  unbusy();
+  if (hasLayer('select')) { closeLayer('select'); await sleep(60); }
+  if (dup) { await reloadProject(); renderProject(); }
+  const dp = await DB.get('projects', dst);
+  const team = Cloud.isCloud(dst);
+  const msg = [t("Đã chép <b>{0} bản vẽ</b>, <b>{1} điểm</b>, <b>{2} ảnh</b> vào dự án <b>{3}</b>.", [r.dws, r.ms, r.phs, esc(dp?.name || '')]),
+    r.miss ? t("<b>{0} ảnh</b> chưa có trên máy này (chưa tải từ máy chủ) nên không chép được.", [r.miss]) : '',
+    team ? t("Dự án nhóm: dữ liệu được gửi lên máy chủ khi có mạng; mã điểm do máy chủ cấp (tạm hiện dạng VM-?).") : ''].filter(Boolean).join('<br><br>');
+  if (dup) { modal({ title: t("Đã nhân bản"), html: msg }); return; }
+  const go = await modal({ title: t("Đã sao chép"), html: msg, buttons: [{ label: t("Ở lại"), value: false }, { label: t("Mở dự án đích"), value: true, cls: 'primary' }] });
+  if (go) await openProject(dst);
+}
+/** Chép bản vẽ (PDF + ảnh thu nhỏ) và – nếu chọn – các điểm, ảnh của chúng sang dự án dstPid với id mới. */
+async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup }) {
+  const srcTeam = Cloud.isCloud(srcPid), dstTeam = Cloud.isCloud(dstPid);
+  const srcD = (await DB.byIdx('drawings', 'projectId', srcPid)).filter(d => dids.includes(d.id)).sort((a, b) => dids.indexOf(a.id) - dids.indexOf(b.id));
+  const srcM = marks ? (await DB.byIdx('markers', 'projectId', srcPid)).filter(m => dids.includes(m.drawingId)) : [];
+  // 1) lấy đủ file PDF trước (dự án nhóm: có thể phải tải từ máy chủ) – thiếu thì dừng, chưa ghi gì
+  const pdfs = new Map();
+  for (const [i, d] of srcD.entries()) {
+    busy(t("Đang đọc bản vẽ {0}/{1}…", [i + 1, srcD.length]));
+    let blob = (await DB.get('pdfs', d.id))?.blob;
+    if (!blob && srcTeam) blob = await Cloud.fetchPdf(d.id, srcPid);
+    if (!blob) throw new Error(t("Không tìm thấy file PDF của bản vẽ “{0}”", [d.name]));
+    pdfs.set(d.id, blob);
+  }
+  // ảnh chưa tải về máy này (dự án nhóm) thì tải trước; ảnh nào vẫn thiếu sẽ được đếm ở bước chép
+  if (photos && srcTeam) { busy(t("Đang tải ảnh từ máy chủ…")); await Cloud.ensurePhotos(srcPid, srcM.flatMap(m => m.photoIds)); }
+  // 2) số tiếp theo của từng loại trong dự án đích (dự án nhóm: để trống, máy chủ cấp khi gửi lên)
+  const cnt = {};
+  for (const m of await DB.byIdx('markers', 'projectId', dstPid)) cnt[m.cat] = Math.max(cnt[m.cat] || 0, m.n || 0);
+  const names = new Set((await DB.byIdx('drawings', 'projectId', dstPid)).map(d => d.name));
+  const uniq = n => { if (!names.has(n)) { names.add(n); return n; } let i = 2; while (names.has(`${n} (${i})`)) i++; names.add(`${n} (${i})`); return `${n} (${i})`; };
+  const out = { dws: 0, ms: 0, phs: 0, miss: 0 };
+  let now = Date.now();
+  for (const [i, d] of srcD.entries()) {
+    busy(t("Đang sao chép bản vẽ {0}/{1}…", [i + 1, srcD.length]));
+    let thumb = d.thumb;
+    if (!thumb) { const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await pdfs.get(d.id).arrayBuffer()) }).promise; thumb = await renderPdfThumb(doc); doc.destroy(); }
+    const nd = { id: uid(), projectId: dstPid, name: uniq(dup ? d.name + t(" (bản sao)") : d.name), pages: d.pages, thumb, lastPage: 1, created: now++, updated: now };
+    await DB.put('pdfs', { id: nd.id, blob: pdfs.get(d.id) });
+    await DB.put('drawings', nd); out.dws++;
+    for (const m of sortMarks(srcM.filter(x => x.drawingId === d.id))) {
+      const nid = uid(), phIds = [];
+      if (photos) for (const phId of m.photoIds || []) {
+        const ph = await DB.get('photos', phId);
+        if (!ph?.blob) { out.miss++; continue; }
+        const v = uid();
+        const np = { id: uid(), projectId: dstPid, markerId: nid, blob: ph.blob, thumb: ph.thumb || (await compressImage(ph.blob, 360, 0.72)).blob, w: ph.w || 0, h: ph.h || 0,
+          name: ph.name || '', created: ph.created || now, cap: ph.cap || '', rev: v, _have: v };
+        if (ph.orig) np.orig = ph.orig;
+        if (Cloud.user) np.by = Cloud.user.email; else if (ph.by) np.by = ph.by;
+        await DB.put('photos', np); phIds.push(np.id); out.phs++;
+      }
+      const nm = {};
+      for (const k in m) if (!/^_/.test(k) && !['id', 'projectId', 'drawingId', 'n', 'photoIds', 'eby', 'sv'].includes(k)) nm[k] = m[k];
+      Object.assign(nm, { id: nid, projectId: dstPid, drawingId: nd.id, extra: { ...(m.extra || {}) }, photoIds: phIds, updated: now,
+        n: dstTeam ? null : (cnt[m.cat] = (cnt[m.cat] || 0) + 1) });
+      if (reset) { nm.status = flowOf(m.cat)[0]; nm.created = now; }
+      if (!nm.by && Cloud.user) { nm.by = Cloud.user.email; nm.byName = Cloud.user.name; }
+      await DB.put('markers', nm); out.ms++;
+    }
+  }
+  await setProjectField(dstPid, { updated: Date.now() });
+  requestPersist();
+  return out;
+}
 $('#pjBack').onclick = () => closeLayer('project');
 $('#pjAddDwg').onclick = () => $('#inPdf').click();
-$('#pjReport').onclick = () => openReport();
+$('#pjReport').onclick = () => openReport(S.filter.dwgs?.length ? S.filter.dwgs : null);
 $('#pjMenu').onclick = () => { const pid = S.project.id, team = Cloud.isCloud(pid); menu([
   ...(Cloud.enabled ? [team ? { label: t("Thành viên & phân quyền"), icon: 'i-users', action: membersDialog } : { label: t("Làm việc nhóm (chia sẻ dự án)…"), icon: 'i-users', action: shareDialog }] : []),
   ...(team && Cloud.canCreate(pid) ? [{ label: t("Phiên bản & khôi phục"), icon: 'i-history', action: versionsDialog }] : []),
@@ -880,21 +1077,33 @@ stage.addEventListener('contextmenu', e => e.preventDefault());
 const toPdf = bp => S.base.vp.convertToPdfPoint(bp.x, bp.y);
 function finishDraw(g, p) {
   const kind = drawKind(), dist = Math.hypot(g.b.x - g.a.x, g.b.y - g.a.y) * S.view.s;
-  let a = g.a, b = g.b;
+  let a = g.a, b = g.b, box = null;
   if (dist < 14) {
     if (kind === 'arrow') { toast(t("Kéo từ chỗ đặt ký hiệu đến vị trí cần chỉ")); return; }
-    const h = 40 / S.view.s; a = clampBase({ x: g.a.x - h, y: g.a.y - h * 0.7 }); b = clampBase({ x: g.a.x + h, y: g.a.y + h * 0.7 });
+    if (kind === 'tick') box = tickBoxAt(g.a);
+    else { const h = 40 / S.view.s; a = clampBase({ x: g.a.x - h, y: g.a.y - h * 0.7 }); b = clampBase({ x: g.a.x + h, y: g.a.y + h * 0.7 }); }
   }
   // arrow: drag start = tail (symbol) → end = tip (target). Stored as x,y = tip; x2,y2 = tail.
-  const [px, py] = toPdf(kind === 'arrow' ? b : a), [qx, qy] = toPdf(kind === 'arrow' ? a : b);
+  const [px, py] = box ? box[0] : toPdf(kind === 'arrow' ? b : a), [qx, qy] = box ? box[1] : toPdf(kind === 'arrow' ? a : b);
+  if (kind === 'tick' && !box) { try { localStorage.setItem('pm.tickSz', JSON.stringify([Math.abs(qx - px), Math.abs(qy - py)])); } catch {} }
   if (S.moveId) {
     const m = S.markers.find(x => x.id === S.moveId);
     Object.assign(m, { x: px, y: py, x2: qx, y2: qy, page: S.pageNum });
     saveMarker(m); setMoveMode(null); renderMarks(); openSheet(m); toast(t("Đã vẽ lại {0}", [markCode(m)]));
   } else createMark({ kind, x: px, y: py, x2: qx, y2: qy });
 }
+/** v2.7: chạm (không kéo) với dấu tick: khung cùng cỡ dấu tick vẽ gần nhất (đang dời thì giữ cỡ của nó), tâm tại chỗ chạm. Đơn vị PDF. */
+function tickBoxAt(bp) {
+  const [cx, cy] = toPdf(bp);
+  let w, h;
+  const mv = S.moveId && S.markers.find(x => x.id === S.moveId);
+  if (mv && mv.x2 != null) { w = Math.abs(mv.x2 - mv.x); h = Math.abs(mv.y2 - mv.y); }
+  else { try { [w, h] = JSON.parse(localStorage.getItem('pm.tickSz') || 'null') || []; } catch {} }
+  if (!(w > 0 && h > 0)) w = h = 30 / S.view.s / S.base.fit; // ~30 px trên màn hình
+  return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy + h / 2]];
+}
 function handleTap(p) {
-  const hit = document.elementFromPoint(p.cx, p.cy)?.closest?.('.mk');
+  const hit = document.elementFromPoint(p.cx, p.cy)?.closest?.('.mk,.mk-hit');
   const bp = screenToBase(p);
   if (S.moveId) {
     if (!insideBase(bp)) { toast(t("Hãy chạm vào trong trang bản vẽ")); return; }
@@ -926,14 +1135,14 @@ const vpt = (x, y) => { const [a, b] = S.base.vp.convertToViewportPoint(x, y); r
 /** Display (base) geometry for a mark: anchor of symbol, and shape points. */
 function markGeom(m, toDisp) {
   const a = toDisp(m.x, m.y);
-  if (m.kind === 'rect' || m.kind === 'cloud') {
+  if (m.kind === 'rect' || m.kind === 'cloud' || m.kind === 'tick') {
     const b = toDisp(m.x2, m.y2), poly = rectPoly(a, b);
-    return { poly, anchor: [poly[1][0], poly[1][1]] };
+    return { poly, anchor: [poly[1][0], poly[1][1]], tick: m.kind === 'tick' };
   }
   if (m.kind === 'arrow') { const b = toDisp(m.x2, m.y2); return { tip: a, tail: b, anchor: b }; }
   return { anchor: a, point: a };
 }
-const emptyFilter = () => ({ cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '' });
+const emptyFilter = () => ({ cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '', dwgs: [] });
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const isoDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** [from, to) in ms for the "recorded date" filter, or null when not filtering by date. */
@@ -964,7 +1173,9 @@ const passFilter = m => {
   if (f.over && !isOverdue(m)) return false;
   return true;
 };
-const filterActive = () => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.owner || f.by || f.over || dateRange(f)); };
+/** proj = true: màn hình dự án (thống kê, danh sách toàn dự án) – thêm điều kiện "bản vẽ". Trong một bản vẽ thì bỏ qua điều kiện này. */
+const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.owner || f.by || f.over || dateRange(f) || (proj && f.dwgs?.length)); };
+const passProj = m => (!S.filter.dwgs?.length || S.filter.dwgs.includes(m.drawingId)) && passFilter(m);
 function svgEl(tag, attrs) { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; }
 function renderMarks() {
   if (!S.base) return;
@@ -974,7 +1185,15 @@ function renderMarks() {
   const frag = document.createDocumentFragment();
   for (const { m, g } of items) {
     const col = stOf(m).color;
-    if (g.poly) {
+    if (g.tick) {
+      const p0 = g.poly[0], w = g.poly[2][0] - p0[0], h = g.poly[2][1] - p0[1], sw = Math.max(0.6, Math.min(w, h) * 0.13), d = tickD(g.poly);
+      if (S.cur?.id === m.id) geo.appendChild(svgEl('path', { d: `M ${g.poly.map(q => q.join(' ')).join(' L ')} Z`, class: 'tkbox' }));
+      geo.appendChild(svgEl('path', { d, class: 'tkh', 'stroke-width': (sw + Math.max(0.8, sw * 0.7)).toFixed(2) }));
+      geo.appendChild(svgEl('path', { d, class: 'tkl', stroke: col, 'stroke-width': sw.toFixed(2) }));
+      const hit = document.createElement('div'); hit.className = 'mk-hit'; hit.dataset.id = m.id;
+      Object.assign(hit.style, { left: p0[0] + 'px', top: p0[1] + 'px', width: w + 'px', height: h + 'px' });
+      frag.appendChild(hit);
+    } else if (g.poly) {
       const d = m.kind === 'cloud' ? segsToD(cloudSegs(g.poly, clamp(Math.min(g.poly[2][0] - g.poly[0][0], g.poly[2][1] - g.poly[0][1]) / 3.5, 3, 22)))
         : `M ${g.poly.map(p => p.join(' ')).join(' L ')} Z`;
       geo.appendChild(svgEl('path', { d, class: 'halo' }));
@@ -990,11 +1209,12 @@ function renderMarks() {
       frag.appendChild(ah);
     }
     const el = document.createElement('div');
-    el.className = 'mk ' + (m.kind === 'point' ? 'pt' : 'an') + (S.cur?.id === m.id ? ' sel' : '');
+    el.className = 'mk ' + (m.kind === 'point' ? 'pt' : m.kind === 'tick' ? 'tk' : 'an') + (S.cur?.id === m.id ? ' sel' : '');
     el.dataset.id = m.id;
     el.style.left = g.anchor[0] + 'px'; el.style.top = g.anchor[1] + 'px';
     const lbl = nLabel(m);
-    el.innerHTML = m.kind === 'point'
+    el.innerHTML = m.kind === 'tick' ? `<svg class="sym" viewBox="0 0 20 20">${symbolInner(m.cat, col, lbl, 7.4, 10, 10)}</svg>`
+      : m.kind === 'point'
       ? `<svg class="sym" viewBox="0 0 36 54"><line x1="18" y1="30" x2="18" y2="47" stroke="#fff" stroke-width="5" stroke-linecap="round"/><line x1="18" y1="30" x2="18" y2="47" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="50" r="3.6" fill="${col}" stroke="#fff" stroke-width="1.6"/>${symbolInner(m.cat, col, lbl, 13, 18, 17)}</svg>`
       : `<svg class="sym" viewBox="0 0 36 36">${symbolInner(m.cat, col, lbl, 13, 18, 18)}</svg>`;
     if (S.cur?.id === m.id) el.insertAdjacentHTML('beforeend', `<span class="tag">${esc(markCode(m))}</span>`);
@@ -1012,6 +1232,7 @@ function drawDraft(kind, a, b) {
   const col = '#2563eb';
   let d;
   if (kind === 'arrow') d = `M ${a.x} ${a.y} L ${b.x} ${b.y}`;
+  else if (kind === 'tick') { const poly = rectPoly([a.x, a.y], [b.x, b.y]); d = `M ${poly.map(p => p.join(' ')).join(' L ')} Z ` + tickD(poly); }
   else { const poly = rectPoly([a.x, a.y], [b.x, b.y]); d = kind === 'cloud' && Math.abs(b.x - a.x) > 4 && Math.abs(b.y - a.y) > 4
     ? segsToD(cloudSegs(poly, clamp(Math.min(Math.abs(b.x - a.x), Math.abs(b.y - a.y)) / 3.5, 3, 22))) : `M ${poly.map(p => p.join(' ')).join(' L ')} Z`; }
   draftEls = [svgEl('path', { d, class: 'halo' }), svgEl('path', { d, class: 'g draft', stroke: col })];
@@ -1055,7 +1276,7 @@ function setHint(html, actions = []) {
   actions.forEach(a => { const b = document.createElement('button'); b.textContent = a.label; b.onclick = a.action; h.appendChild(b); });
   h.hidden = false;
 }
-const KIND_HINT = { point: t("Chạm vào vị trí cần ghi nhận"), rect: t("Kéo 1 ngón để khoanh vùng (2 ngón để zoom)"), cloud: t("Kéo 1 ngón để khoanh vùng mây (2 ngón để zoom)"), arrow: t("Kéo từ chỗ đặt ký hiệu đến vị trí cần chỉ") };
+const KIND_HINT = { point: t("Chạm vào vị trí cần ghi nhận"), tick: t("Chạm vào ô cần tick – kéo để chỉnh cỡ dấu tick (lần sau chạm sẽ dùng cỡ này)"), rect: t("Kéo 1 ngón để khoanh vùng (2 ngón để zoom)"), cloud: t("Kéo 1 ngón để khoanh vùng mây (2 ngón để zoom)"), arrow: t("Kéo từ chỗ đặt ký hiệu đến vị trí cần chỉ") };
 function buildToolbar() {
   $('#tbCats').innerHTML = CAT_KEYS.map(c => `<button class="tb-chip ${S.tool.cat === c ? 'on' : ''}" data-c="${c}">${catIcon(c, S.tool.cat === c ? '#0f172a' : '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join('');
   $('#tbKinds').innerHTML = Object.entries(KINDS).map(([k, l]) => `<button class="tb-chip ${S.tool.kind === k ? 'on' : ''}" data-k="${k}"><svg><use href="#k-${k}"/></svg>${t(l)}</button>`).join('');
@@ -1079,7 +1300,7 @@ function setMoveMode(id) {
   stage.classList.toggle('adding', !!id || S.addMode);
   if (id) {
     const m = S.markers.find(x => x.id === id);
-    const txt = m.kind === 'point' ? t("Chạm vị trí mới cho <b>{0}</b>", [esc(markCode(m))]) : `${m.kind === 'arrow' ? t("Kéo lại mũi tên") : t("Kéo lại vùng")} cho <b>${esc(markCode(m))}</b>`;
+    const txt = m.kind === 'point' ? t("Chạm vị trí mới cho <b>{0}</b>", [esc(markCode(m))]) : m.kind === 'tick' ? t("Chạm vị trí mới (hoặc kéo để vẽ lại) cho <b>{0}</b>", [esc(markCode(m))]) : `${m.kind === 'arrow' ? t("Kéo lại mũi tên") : t("Kéo lại vùng")} cho <b>${esc(markCode(m))}</b>`;
     setHint(txt + t(" (có thể đổi trang)"), [{ label: t("Hủy"), action: () => { setMoveMode(null); openSheet(m); } }]);
   } else if (!S.addMode) setHint(null);
 }
@@ -1100,7 +1321,7 @@ function paintSheet() {
     b.onclick = () => { if (!Cloud.canEditMark(m)) return; m.status = k; paintSheet(); saveMarker(m); renderMarks(); };
     row.appendChild(b);
   });
-  $('#shMove span').textContent = m.kind === 'point' ? t("Di chuyển") : t("Vẽ lại");
+  $('#shMove span').textContent = m.kind === 'point' || m.kind === 'tick' ? t("Di chuyển") : t("Vẽ lại");
   updateNav();
   $('#shMeta').textContent = t("{0} · {1} · Trang {2} · Tạo {3} · Sửa {4}", [t(CATS[m.cat].name), t(KINDS[m.kind]), m.page, fmtDate(m.created), fmtDate(m.updated)]) +
     (m.by ? ' · ' + t("Người tạo: {0}", [creatorName(m.by)]) : '') + (m.n == null && Cloud.isCloud(m.projectId) ? ' · ' + t("chờ máy chủ cấp số") : '');
@@ -1625,8 +1846,9 @@ async function storeEditedPhoto(blob, restore) {
 }
 
 /* ======================= FILTER ======================= */
-function filterSummary() {
+function filterSummary(proj = false) {
   const f = S.filter, parts = [];
+  if (proj && f.dwgs?.length) parts.push(f.dwgs.length === 1 ? dwgName(f.dwgs[0]) : t("{0} bản vẽ", [f.dwgs.length]));
   if (f.cats.length) parts.push(f.cats.map(c => t(CATS[c].name)).join(', '));
   if (f.st === 'open') parts.push(t("chưa xong")); if (f.st === 'closed') parts.push(t("đã xong"));
   if (f.owner) parts.push(f.owner); if (f.by) parts.push(t("tạo bởi {0}", [creatorName(f.by)])); if (f.over) parts.push(t("quá hạn"));
@@ -1641,13 +1863,18 @@ function updateFilterUI() {
   if (on && S.drawing) {
     const all = dwgMarkers(), n = all.filter(passFilter).length;
     bar.innerHTML = t("<svg style=\"width:18px;height:18px\"><use href=\"#i-filter\"/></svg><span>Lọc: {0} — {1}/{2} điểm</span><button id=\"fbEdit\">Sửa</button><button id=\"fbClear\">Bỏ lọc</button>", [esc(filterSummary()), n, all.length]);
-    $('#fbEdit').onclick = openFilter; $('#fbClear').onclick = () => { S.filter = emptyFilter(); afterFilter(); };
+    $('#fbEdit').onclick = () => openFilter(false); $('#fbClear').onclick = () => { S.filter = emptyFilter(); afterFilter(); };
     bar.hidden = false;
   } else bar.hidden = true;
 }
-function afterFilter() { updateFilterUI(); renderMarks(); if (!$('#listPanel').hidden) renderList(); if (S.cur && !sheet.hidden) updateNav(); }
-async function openFilter() {
-  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats] };
+function afterFilter() {
+  updateFilterUI(); renderMarks(); if (!$('#listPanel').hidden) renderList(); if (S.cur && !sheet.hidden) updateNav();
+  if ($('#project').classList.contains('active')) renderProject();
+}
+async function openFilter(proj = false) {
+  proj = proj === true;
+  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])] };
+  const dwgGrp = proj && S.drawings.length > 1 ? `<div class="grp"><span>${esc(t("Bản vẽ"))}</span><div class="chips dwg-chips" id="fDwgs">${S.drawings.map(d => `<button class="chip lt ${f.dwgs.includes(d.id) ? 'on' : ''}" data-w="${d.id}"><span>${esc(d.name)}</span></button>`).join('')}</div></div>` : '';
   const DM = [['all', t("Tất cả")], ['today', t("Hôm nay")], ['yest', t("Hôm qua")], ['7', t("7 ngày qua")], ['30', t("30 ngày qua")], ['range', t("Chọn ngày…")]];
   const dateGrp = `<div class="grp"><span>${esc(t("Ngày ghi nhận"))}</span><div class="chips" id="fDate">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
       <div class="drange" id="fRange" ${f.dmode === 'range' ? '' : 'hidden'}><label><span>${esc(t("Từ ngày"))}</span><input type="date" id="fFrom" value="${f.dfrom}"></label><label><span>${esc(t("Đến ngày"))}</span><input type="date" id="fTo" value="${f.dto}"></label></div></div>`;
@@ -1656,13 +1883,14 @@ async function openFilter() {
   const byGrp = creators.length ? `<div class="grp"><span>${esc(t("Người tạo"))}</span><select id="fBy"><option value="">${esc(t("Tất cả"))}</option>${creators.map(e => `<option value="${esc(e)}" ${f.by === e ? 'selected' : ''}>${esc(creatorName(e))}${e === Cloud.user?.email ? esc(t(" (tôi)")) : ''}</option>`).join('')}</select></div>` : '';
   const res = await modal({
     title: t("Bộ lọc"), cls: 'fmodal',
-    html: t("<div class=\"grp\"><span>Loại ghi nhận</span><div class=\"chips\" id=\"fCats\">{0}</div></div>\n      <div class=\"grp\"><span>Trạng thái</span><div class=\"chips\" id=\"fSt\">{1}</div></div>\n      {4}<div class=\"grp\"><span>Phụ trách</span><select id=\"fOwner\"><option value=\"\">Tất cả</option>{2}</select></div>\n      <label class=\"ck\"><input type=\"checkbox\" id=\"fOver\" {3}><span>Chỉ điểm <b>quá hạn</b> xử lý</span></label>", [CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join(''), [['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${l}</button>`).join(''), owners.map(o => `<option ${f.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join(''), f.over ? 'checked' : '', dateGrp]).replace('<label class="ck">', byGrp + '<label class="ck">'),
+    html: dwgGrp + t("<div class=\"grp\"><span>Loại ghi nhận</span><div class=\"chips\" id=\"fCats\">{0}</div></div>\n      <div class=\"grp\"><span>Trạng thái</span><div class=\"chips\" id=\"fSt\">{1}</div></div>\n      {4}<div class=\"grp\"><span>Phụ trách</span><select id=\"fOwner\"><option value=\"\">Tất cả</option>{2}</select></div>\n      <label class=\"ck\"><input type=\"checkbox\" id=\"fOver\" {3}><span>Chỉ điểm <b>quá hạn</b> xử lý</span></label>", [CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join(''), [['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${l}</button>`).join(''), owners.map(o => `<option ${f.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join(''), f.over ? 'checked' : '', dateGrp]).replace('<label class="ck">', byGrp + '<label class="ck">'),
     buttons: [{ label: t("Bỏ lọc"), value: 'clear' }, { label: t("Áp dụng"), cls: 'primary', value: () => {
       let a = f.dmode === 'range' ? $('#fFrom').value : '', b = f.dmode === 'range' ? $('#fTo').value : '';
       if (a && b && a > b) [a, b] = [b, a]; // dates entered the wrong way round
       return { ...f, owner: $('#fOwner').value, by: $('#fBy')?.value || '', over: $('#fOver').checked, dfrom: a, dto: b };
     } }],
     onOpen: b => {
+      b.querySelectorAll('#fDwgs button').forEach(x => x.onclick = () => { const w = x.dataset.w; f.dwgs = f.dwgs.includes(w) ? f.dwgs.filter(y => y !== w) : [...f.dwgs, w]; x.classList.toggle('on'); });
       b.querySelectorAll('#fCats button').forEach(x => x.onclick = () => { const c = x.dataset.c; f.cats = f.cats.includes(c) ? f.cats.filter(y => y !== c) : [...f.cats, c]; x.classList.toggle('on'); });
       b.querySelectorAll('#fSt button').forEach(x => x.onclick = () => { f.st = x.dataset.s; b.querySelectorAll('#fSt button').forEach(y => y.classList.toggle('on', y === x)); });
       b.querySelectorAll('#fDate button').forEach(x => x.onclick = () => {
@@ -1677,14 +1905,23 @@ async function openFilter() {
   else return;
   afterFilter();
 }
-$('#btnFilter').onclick = openFilter;
-$('#lpFilter').onclick = openFilter;
+$('#btnFilter').onclick = () => openFilter(false);
+$('#lpFilter').onclick = () => openFilter(LS.proj);
+$('#pjFilter').onclick = () => openFilter(true);
 
 /* ======================= LIST ======================= */
 const catOrder = c => CAT_KEYS.indexOf(c);
 const numOf = m => m.n ?? 1e9;
 const sortMarks = ms => [...ms].sort((a, b) => catOrder(a.cat) - catOrder(b.cat) || numOf(a) - numOf(b));
-function openList() { $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; }); renderList(); }
+/** LS: phạm vi danh sách – trong một bản vẽ (mặc định) hoặc toàn dự án (v2.7: bấm thẻ thống kê ở màn hình dự án). */
+let LS = { proj: false, cat: null, items: [] };
+function openList() { LS = { proj: false, cat: null, items: [] }; $('#lpTitle').textContent = t("Danh sách"); $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; }); renderList(); }
+function openProjList(cat) {
+  LS = { proj: true, cat: cat || null, items: [] };
+  $('#lpTitle').textContent = cat ? t("{0} – toàn dự án", [t(CATS[cat].name)]) : t("Toàn dự án");
+  $('#lpSearch').value = '';
+  $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; LS.proj = false; }); renderList();
+}
 const codeCmp = (a, b) => catOrder(a.cat) - catOrder(b.cat) || numOf(a) - numOf(b);
 const LIST_SORTS = {
   code: codeCmp,
@@ -1698,25 +1935,41 @@ $('#lpSort').value = listSortKey();
 $('#lpSort').onchange = () => { try { localStorage.setItem('pm.lpSort', $('#lpSort').value); } catch {} renderList(); };
 function renderList() {
   const q = $('#lpSearch').value.trim().toLowerCase();
-  const all = dwgMarkers(), sk = LIST_SORTS[$('#lpSort').value] ? $('#lpSort').value : 'code';
-  const ms = [...(all.filter(passFilter).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)))].sort(LIST_SORTS[sk]);
+  const all = LS.proj ? S.markers.filter(m => !LS.cat || m.cat === LS.cat) : dwgMarkers(), sk = LIST_SORTS[$('#lpSort').value] ? $('#lpSort').value : 'code';
+  const pass = LS.proj ? passProj : passFilter, dOrd = id => S.drawings.findIndex(d => d.id === id);
+  const sorter = LS.proj && sk === 'code' ? (a, b) => dOrd(a.drawingId) - dOrd(b.drawingId) || codeCmp(a, b) : LIST_SORTS[sk];
+  const ms = [...(all.filter(pass).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)))].sort(sorter);
+  LS.items = ms;
   const open = ms.filter(m => !isClosed(m)).length, over = ms.filter(isOverdue).length;
-  $('#lpSum').innerHTML = t("<b>{0}</b>{1} điểm · {2} chưa xong{3}{4}", [ms.length, ms.length !== all.length ? '/' + all.length : '', open, over ? t(" · <span style=\"color:#dc2626\">{0} quá hạn</span>", [over]) : '', filterActive() ? t(" · lọc: {0}", [esc(filterSummary())]) : '']);
+  $('#lpSum').innerHTML = t("<b>{0}</b>{1} điểm · {2} chưa xong{3}{4}", [ms.length, ms.length !== all.length ? '/' + all.length : '', open, over ? t(" · <span style=\"color:#dc2626\">{0} quá hạn</span>", [over]) : '', filterActive(LS.proj) ? t(" · lọc: {0}", [esc(filterSummary(LS.proj))]) : '']);
   const box = $('#lpList'); box.innerHTML = '';
   if (!ms.length) { box.innerHTML = `<div class="empty"><p>${all.length ? t("Không có điểm phù hợp.") : t("Chưa có điểm ghi nhận nào.<br>Bấm “Đánh dấu”, chọn loại rồi chạm/kéo trên bản vẽ.")}</p></div>`; return; }
-  let lastCat = null;
+  let lastCat = null, lastDwg = null;
   ms.forEach(m => {
-    if (sk === 'code' && m.cat !== lastCat) { lastCat = m.cat; const n = ms.filter(x => x.cat === m.cat).length; box.insertAdjacentHTML('beforeend', `<div class="lp-page">${esc(t(CATS[m.cat].name))} (${n})</div>`); }
+    if (LS.proj && sk === 'code') { if (m.drawingId !== lastDwg) { lastDwg = m.drawingId; const n = ms.filter(x => x.drawingId === m.drawingId).length; box.insertAdjacentHTML('beforeend', `<div class="lp-page">${esc(dwgName(m.drawingId))} (${n})</div>`); } }
+    else if (sk === 'code' && m.cat !== lastCat) { lastCat = m.cat; const n = ms.filter(x => x.cat === m.cat).length; box.insertAdjacentHTML('beforeend', `<div class="lp-page">${esc(t(CATS[m.cat].name))} (${n})</div>`); }
     const st = stOf(m), ph = m.photoIds.length ? S.photos.get(m.photoIds[0]) : null;
     const b = document.createElement('button'); b.className = 'lp-item';
     b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, nLabel(m), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), t("tr.{0}", [m.page]), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
-    b.onclick = () => jumpToMarker(m);
+    if (LS.proj) b.querySelector('.m').insertAdjacentHTML('afterbegin', `<span class="dw">${esc(dwgName(m.drawingId))}</span> · `);
+    b.onclick = () => LS.proj ? jumpFromProj(m) : jumpToMarker(m);
     box.appendChild(b);
   });
 }
 $('#lpSearch').addEventListener('input', () => renderList());
 $('#lpClose').onclick = () => closeLayer('list');
-$('#lpReport').onclick = () => openReport([S.drawing.id]);
+$('#lpReport').onclick = () => LS.proj ? openReport([...new Set(LS.items.map(m => m.drawingId))], { cats: LS.cat ? [LS.cat] : null }) : openReport([S.drawing.id]);
+/** v2.7: từ danh sách toàn dự án → mở bản vẽ chứa điểm, phóng tới điểm và mở thẻ chi tiết */
+async function jumpFromProj(m) {
+  closeLayer('list'); await sleep(80);
+  await openDrawing(m.drawingId, m.page);
+  if (!S.base || S.drawing?.id !== m.drawingId) return;
+  const [x, y] = markGeom(m, vpt).anchor;
+  S.cur = m; renderMarks();
+  await focusBase(x, y, Math.max(3, S.view.s), 0.5, 0.33);
+  mkLayer.querySelector(`[data-id="${m.id}"]`)?.classList.add('flash');
+  openSheet(m);
+}
 async function jumpToMarker(m) {
   closeLayer('list'); await sleep(60);
   if (m.page !== S.pageNum) await gotoPage(m.page);
@@ -1768,6 +2021,17 @@ function annotateDoc(doc, ms, font) {
     const { width, height } = pg.getSize();
     const R = clamp(Math.max(width, height) * 0.0095, 7, 36), colHex = stOf(m).color, col = pdfColor(colHex), bw = Math.max(1, R * 0.16);
     let ax, ay; // symbol anchor (user space)
+    if (m.kind === 'tick') { // v2.7: dấu ✓ đứng thẳng theo hướng nhìn trang, số nhỏ ở góc trên phải, không kèm nhãn mã
+      const poly = rectPoly([m.x, m.y], [m.x2, m.y2]), uw = poly[1][0] - poly[0][0], uh = poly[2][1] - poly[0][1];
+      const cx = poly[0][0] + uw / 2, cy = poly[0][1] + uh / 2, [Wd, Hd] = rot === 90 || rot === 270 ? [uh, uw] : [uw, uh];
+      const pts = [[-0.38, 0.05], [-0.10, 0.34], [0.40, -0.36]].map(([fx, fy]) => { const [ox, oy] = toU(fx * Wd, fy * Hd); return { x: cx + ox, y: cy + oy }; });
+      const th = Math.max(0.5, Math.min(Wd, Hd) * 0.13), round = window.PDFLib.LineCapStyle.Round;
+      for (const [c, w] of [[white, th + Math.max(0.6, th * 0.7)], [col, th]]) for (let i = 0; i < 2; i++) pg.drawLine({ start: pts[i], end: pts[i + 1], thickness: w, color: c, lineCap: round });
+      const [rx, ry] = toU(1, 0), [ux, uy] = toU(0, -1);
+      let best = -Infinity; for (const c of poly) { const sc = c[0] * (rx + ux) + c[1] * (ry + uy); if (sc > best) { best = sc; ax = c[0]; ay = c[1]; } }
+      pdfSymbol(pg, ax, ay, clamp(Math.min(Wd, Hd) * 0.3, R * 0.3, R * 0.55), m.cat, colHex, nLabel(m), font, rot);
+      continue;
+    }
     if (m.kind === 'rect' || m.kind === 'cloud') {
       const poly = rectPoly([m.x, m.y], [m.x2, m.y2]);
       if (m.kind === 'rect') {
@@ -1858,7 +2122,10 @@ function snippetFromPage(pi, m, w, h) {
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   const stroke = (path, width) => { ctx.strokeStyle = '#fff'; ctx.lineWidth = width + 4; ctx.stroke(path); ctx.strokeStyle = col; ctx.lineWidth = width; ctx.stroke(path); };
   let anchor = g.anchor;
-  if (g.poly) {
+  if (m.kind === 'tick') {
+    const pw = g.poly[1][0] - g.poly[0][0], ph = g.poly[2][1] - g.poly[0][1];
+    stroke(new Path2D(tickD(g.poly)), Math.max(3, Math.min(pw, ph) * 0.13));
+  } else if (g.poly) {
     const pw = g.poly[1][0] - g.poly[0][0], ph = g.poly[2][1] - g.poly[0][1];
     const p = new Path2D(m.kind === 'cloud' ? segsToD(cloudSegs(g.poly, clamp(Math.min(pw, ph) / 3.5, 6, 40))) : `M ${g.poly.map(q => q.join(' ')).join(' L ')} Z`);
     ctx.fillStyle = col + '14'; ctx.fill(p); stroke(p, lw);
@@ -1886,8 +2153,9 @@ let RP = { cats: [], dwgs: [], titleTouched: false, autoNo: '' };
 const rpAutoNo = () => (S.project.prefix || '') + pad2(S.project.seq || 1);
 function rpSelected() {
   const st = $('#rpSt').value;
+  const useF = !$('#rpFiltRow').hidden && $('#rpFilt').checked;
   return sortMarks(S.markers.filter(m => RP.dwgs.includes(m.drawingId) && RP.cats.includes(m.cat) &&
-    (st === 'all' || (st === 'open' ? !isClosed(m) : isClosed(m)))));
+    (st === 'all' || (st === 'open' ? !isClosed(m) : isClosed(m))) && (!useF || passFilter(m))));
 }
 function rpLang() { return $('#rpLang')?.value || getLang(); }
 function rpAutoTitle(l = rpLang()) { return tl(l, RP.cats.length === 1 ? CATS[RP.cats[0]].title : "BÁO CÁO GHI NHẬN HIỆN TRƯỜNG"); }
@@ -1895,14 +2163,21 @@ function fillReportProjectHint() {
   const p = S.project;
   $('#rpProjHint').textContent = `(${[p.company || t("chưa có đơn vị lập"), p.logo ? t("có logo") : t("chưa có logo")].join(' · ')})`;
 }
-function openReport(dwgIds) {
+/** dwgIds: chỉ các bản vẽ này (v2.7: bản vẽ đang chọn / theo bộ lọc dự án). opts.cats: chỉ các loại này. */
+function openReport(dwgIds, opts = {}) {
   if (!S.markers.length) { toast(t("Dự án chưa có điểm ghi nhận nào")); return; }
   if (S.cur) flushSheet();
   const p = S.project, rp = p.rp || {};
   const present = CAT_KEYS.filter(c => S.markers.some(m => m.cat === c));
   const dwgWith = S.drawings.filter(d => S.markers.some(m => m.drawingId === d.id)).map(d => d.id);
-  RP = { cats: present, dwgs: dwgIds?.length ? dwgIds.filter(id => dwgWith.includes(id)) : dwgWith, titleTouched: false, autoNo: rpAutoNo() };
+  if (dwgIds?.length && !dwgIds.some(id => dwgWith.includes(id))) { toast(dwgIds.length > 1 ? t("Các bản vẽ đã chọn chưa có điểm ghi nhận nào") : t("Bản vẽ này chưa có điểm ghi nhận nào")); return; }
+  const fCats = (opts.cats || (S.filter.cats.length ? S.filter.cats : null))?.filter(c => present.includes(c));
+  RP = { cats: fCats?.length ? fCats : present, dwgs: dwgIds?.length ? dwgIds.filter(id => dwgWith.includes(id)) : dwgWith, titleTouched: false, autoNo: rpAutoNo() };
   if (!RP.dwgs.length) RP.dwgs = dwgWith;
+  // bộ lọc đang dùng (phụ trách, người tạo, ngày, quá hạn…): cho chọn chỉ lấy các điểm theo bộ lọc
+  const fOn = filterActive(false);
+  $('#rpFiltRow').hidden = !fOn; $('#rpFilt').checked = fOn;
+  if (fOn) $('#rpFiltTxt').textContent = filterSummary(false);
   $('#rpCats').innerHTML = CAT_KEYS.map(c => { const n = S.markers.filter(m => m.cat === c).length;
     return `<button class="chip lt ${RP.cats.includes(c) ? 'on' : ''}" data-c="${c}" ${n ? '' : 'disabled style="opacity:.4"'}>${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))} (${n})</button>`; }).join('');
   $('#rpCats').querySelectorAll('button').forEach(b => b.onclick = () => {
@@ -1912,7 +2187,7 @@ function openReport(dwgIds) {
   $('#rpDwgs').innerHTML = S.drawings.map(d => { const n = S.markers.filter(m => m.drawingId === d.id).length;
     return t("<label><input type=\"checkbox\" value=\"{0}\" {1} {2}><span>{3}</span><small>{4} điểm</small></label>", [d.id, RP.dwgs.includes(d.id) ? 'checked' : '', n ? '' : 'disabled', esc(d.name), n]); }).join('');
   $('#rpDwgs').querySelectorAll('input').forEach(i => i.onchange = () => { RP.dwgs = [...$('#rpDwgs').querySelectorAll('input:checked')].map(x => x.value); updateRpCount(); });
-  $('#rpSt').value = rp.st || 'all';
+  $('#rpSt').value = S.filter.st !== 'all' ? S.filter.st : (rp.st || 'all');
   $('#rpNo').value = RP.autoNo; $('#rpDate').value = todayISO();
   $('#rpTo').value = p.to || ''; $('#rpSummary').value = rp.summary || '';
   $('#rpLang').innerHTML = Object.entries(LANGS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
@@ -1936,6 +2211,7 @@ function saveRpForm() {
 }
 $('#rpTitle').addEventListener('input', () => { RP.titleTouched = true; });
 $('#rpSt').onchange = updateRpCount;
+$('#rpFilt').onchange = updateRpCount;
 $('#rpLang').onchange = () => { if (!RP.titleTouched) $('#rpTitle').value = rpAutoTitle(); };
 $('#rpClose').onclick = () => closeLayer('report');
 $('#rpEditProj').onclick = () => openProjPanel(S.project);
@@ -2627,10 +2903,10 @@ function onRemote(pid, store, recs, dels) {
 function refreshUI() {
   if ($('#home').classList.contains('active')) { renderHome(); return; }
   if (!S.project) return;
-  if ($('#project').classList.contains('active')) renderProject();
+  if ($('#project').classList.contains('active')) { renderProject(); if (!$('#listPanel').hidden && LS.proj) renderList(); }
   if (S.drawing && S.base) {
     renderMarks(); updateCounts(); updateFilterUI();
-    if (!$('#listPanel').hidden) renderList();
+    if (!$('#listPanel').hidden && !LS.proj) renderList();
     if (S.cur && !sheet.hidden) {
       const m = S.cur, focus = document.activeElement;
       [['#shTitle', 'title'], ['#shNote', 'note'], ['#shOwner', 'owner'], ['#shDue', 'due']].forEach(([sel, k]) => { if ($(sel) !== focus) $(sel).value = m[k] || ''; });
@@ -2808,6 +3084,7 @@ $('#btnHomeMenu').onclick = () => menu([
 ]);
 function showHelp() {
   modal({ title: t("Hướng dẫn nhanh"), html: t("<ol>\n    <li>Tạo <b>dự án</b> và khai báo: mã dự án, chủ đầu tư, đơn vị lập, logo, các bên ký. Mỗi dự án dùng thông tin riêng.</li>\n    <li><b>Thêm bản vẽ PDF</b> vào dự án (chọn được nhiều file một lúc).</li>\n    <li>Trong bản vẽ bấm <b>Đánh dấu</b> → chọn <b>loại</b> (vướng mắc, phát sinh, thay đổi…) và <b>kiểu</b>: điểm, vùng, vùng mây hoặc mũi tên → chạm/kéo trên bản vẽ.</li>\n    <li>Mỗi loại có <b>ký hiệu riêng</b>, màu thể hiện <b>trạng thái</b>. Vướng mắc và Phát sinh có quy trình trạng thái riêng.</li>\n    <li>Nhập tiêu đề, ghi chú, phụ trách, hạn xử lý; chụp hoặc chọn ảnh hiện trường.</li>\n    <li><b>Bộ lọc</b> theo loại, trạng thái, phụ trách, quá hạn – áp dụng cho bản vẽ và danh sách.</li>\n    <li><b>Lập báo cáo PDF</b>: chọn loại, bản vẽ, trạng thái → bìa, bảng tổng hợp, ký xác nhận, phụ lục bản vẽ và ảnh. Số báo cáo tự tăng.</li>\n    <li><b>Sao lưu .pmk</b> để chuyển dự án sang máy khác hoặc gửi đồng nghiệp.</li></ol>") +
+    t("<p><b>Bản vẽ:</b> ở màn hình dự án bấm <b>Chọn</b> để chọn nhiều bản vẽ → <b>Báo cáo</b>, <b>Nhân bản</b> hoặc <b>Sao chép</b> sang dự án khác (chỉ bản vẽ hoặc kèm điểm, ảnh). Bấm vào một ô <b>Thống kê</b> để xem danh sách điểm của loại đó trong toàn dự án; <b>Bộ lọc</b> lọc được theo bản vẽ.</p><p><b>Dấu tick ✓:</b> kiểu đánh dấu mới để tick vào ô bảng theo dõi trên bản vẽ – kéo lần đầu cho vừa ô, các lần sau chỉ cần chạm.</p>") +
     (Cloud.enabled ? t("<p><b>Làm việc nhóm:</b> đăng nhập Google → mở dự án → menu ⋮ → <b>Làm việc nhóm</b> → mời thành viên bằng email. Mọi người cùng đánh dấu trên một dự án; mỗi ngày app tự lưu một phiên bản để người quản lý khôi phục khi cần. Bộ lọc có thêm mục <b>Người tạo</b>.</p>") : '') });
 }
 let deferredInstall = null;
