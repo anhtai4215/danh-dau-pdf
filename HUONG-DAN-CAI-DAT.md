@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.9.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.9.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -119,6 +119,10 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Bản 2.9.1 – Bảng quản lý
+- Sửa **tiêu đề** và **ghi chú** ngay trên dòng của Bảng quản lý (bấm ra ngoài hoặc Enter ở ô tiêu đề là lưu).
+- Sửa lỗi hiển thị trên laptop: ô trạng thái của điểm Hiện trạng theo công tác bị dồn chữ thành cột dọc và đè lên nút *Xong bước này*.
 
 ## Có gì mới trong bản 2.9.0
 - **Bảng quản lý ghi chú** (màn hình dự án → nút **Bảng quản lý** cạnh *Bộ lọc*, hoặc menu ⋮ → *Bảng quản lý ghi chú*): mọi điểm của toàn dự án trên một bảng – điện thoại hiện dạng thẻ, laptop (màn hình rộng) hiện dạng bảng mỗi điểm một dòng.

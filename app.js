@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.9.1';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -2289,7 +2289,7 @@ function mgFiltered() {
 }
 function renderMgr() {
   if (!mgOpen() || !S.project) return;
-  if ($('#mgrPanel').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select')) { MG.dirty = true; return; } // đang gõ: vẽ lại sau
+  if ($('#mgrPanel').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select,textarea')) { MG.dirty = true; return; } // đang gõ: vẽ lại sau
   MG.dirty = false;
   const { sk, ms } = mgFiltered(), all = S.markers;
   MG.items = ms;
@@ -2337,7 +2337,9 @@ function mgRow(m) {
     <div class="mg-code"><span class="code" style="background:${st.color}">${esc(markCode(m))}</span><small>${esc(t(CATS[m.cat].name))} · ${esc(t(KINDS[m.kind]))}</small></div>
     <button class="mg-loc" data-act="detail" title="${esc(t("Mở bản vẽ tại điểm này"))}"><div class="mg-crop" data-crop="${m.id}">${cropInner(m)}</div><small>${esc(dwgName(m.drawingId))} · ${esc(t("tr.{0}", [m.page]))}</small></button>
     <div class="mg-ph">${ph}</div>
-    <div class="mg-txt"><b class="${m.title ? '' : 'empty-t'}">${esc(m.title || t("(chưa có tiêu đề)"))}</b>${m.note ? `<p>${esc(m.note)}</p>` : ''}<small>${esc(meta)}</small></div>
+    <div class="mg-txt">${ed // v2.9.1: sửa tiêu đề + ghi chú ngay trên dòng
+      ? `<input type="text" data-f="title" value="${esc(m.title || '')}" placeholder="${esc(t("Tiêu đề / hạng mục…"))}" autocomplete="off" enterkeyhint="done"><textarea data-f="note" rows="2" placeholder="${esc(t("Ghi chú: mô tả nội dung, vị trí, kích thước…"))}">${esc(m.note || '')}</textarea>`
+      : `<b class="${m.title ? '' : 'empty-t'}">${esc(m.title || t("(chưa có tiêu đề)"))}</b>${m.note ? `<p>${esc(m.note)}</p>` : ''}`}<small>${esc(meta)}</small></div>
     <div class="mg-st">${stHtml}</div>
     <label class="mg-own"><span>${esc(t("Phụ trách"))}</span><input type="text" data-f="owner" list="ownerList" value="${esc(m.owner || '')}" placeholder="${esc(t("Đơn vị / người xử lý"))}" autocomplete="off" ${ed ? '' : 'disabled'}></label>
     <label class="mg-due"><span>${esc(t("Hạn xử lý"))}</span><input type="date" data-f="due" value="${esc(m.due || '')}" class="${isOverdue(m) ? 'over' : ''}" ${ed ? '' : 'disabled'}></label>
@@ -2373,12 +2375,13 @@ $('#mgList').addEventListener('change', async e => {
   const m = S.markers.find(x => x.id === row.dataset.id); if (!m) return;
   if (e.target.matches('[data-sel]')) { if (e.target.checked) MG.sel.add(m.id); else MG.sel.delete(m.id); row.classList.toggle('picked', e.target.checked); mgBulkUI(); return; }
   const f = e.target.dataset.f; if (!f || !Cloud.canEditMark(m)) return;
-  const v = f === 'owner' ? e.target.value.trim() : e.target.value;
+  const v = f === 'owner' || f === 'title' ? e.target.value.trim() : f === 'note' ? e.target.value.replace(/\s+$/, '') : e.target.value;
   if ((m[f] || '') === v) return;
   m[f] = v; await saveMarker(m);
   if (f === 'owner') fillOwnerList();
   mgRefreshRow(m, true);
 });
+$('#mgList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input[data-f="title"],input[data-f="owner"]')) e.target.blur(); });
 $('#mgrPanel').addEventListener('focusout', () => { if (MG.dirty) setTimeout(() => { if (MG.dirty) renderMgr(); }, 60); });
 /** mở bản vẽ tại điểm + thẻ chi tiết; đóng bản vẽ thì quay lại bảng ở đúng chỗ đang xem */
 async function mgDetail(m) {
