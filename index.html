@@ -89,7 +89,7 @@
     <div class="sync-bar" id="pjSync" hidden></div>
     <div class="bk-banner" id="pjBackup" hidden></div>
     <div class="pj-info" id="pjInfo"></div>
-    <div class="sec-title sec-row"><span>Thống kê ghi nhận</span><button class="link-btn" id="pjFilter"><svg><use href="#i-filter"/></svg><span>Bộ lọc</span><i id="pjFilterDot" hidden></i></button></div>
+    <div class="sec-title sec-row"><span>Thống kê ghi nhận</span><button class="link-btn" id="pjMgr"><svg><use href="#i-list"/></svg><span>Bảng quản lý</span></button><button class="link-btn" id="pjFilter"><svg><use href="#i-filter"/></svg><span>Bộ lọc</span><i id="pjFilterDot" hidden></i></button></div>
     <div class="pj-fbar" id="pjFilterBar" hidden></div>
     <div class="cat-stats" id="pjStats"></div>
     <div class="sec-title sec-row"><span>Bản vẽ <small id="pjDwgCount"></small></span><button class="link-btn" id="pjSelect"><svg><use href="#i-check"/></svg><span>Chọn</span></button></div>
@@ -210,6 +210,41 @@
     <div class="lp-sum" id="lpSum"></div>
   </div>
   <div class="lp-list" id="lpList"></div>
+</div>
+
+<!-- ============ v2.9: BẢNG QUẢN LÝ GHI CHÚ (toàn dự án) ============ -->
+<div id="mgrPanel" class="panel" hidden>
+  <header class="topbar">
+    <button class="icon-btn" id="mgClose" aria-label="Đóng"><svg><use href="#i-back"/></svg></button>
+    <div class="title-2"><b>Bảng quản lý</b><small id="mgSub"></small></div>
+    <button class="icon-btn badge-tool" id="mgFilter" aria-label="Bộ lọc"><svg><use href="#i-filter"/></svg><span id="mgFilterDot" hidden></span></button>
+  </header>
+  <div class="lp-tools mg-tools">
+    <div class="mg-trow">
+      <div class="search"><svg><use href="#i-search"/></svg><input id="mgSearch" type="search" placeholder="Tìm theo mã, tiêu đề, ghi chú, phụ trách…"></div>
+      <div class="lp-sortrow"><svg><use href="#i-sort"/></svg><select id="mgSort" aria-label="Sắp xếp">
+        <option value="code">Sắp xếp: theo loại và mã</option>
+        <option value="due">Sắp xếp: hạn xử lý (quá hạn lên đầu)</option>
+        <option value="open">Sắp xếp: chưa xong lên đầu</option>
+        <option value="updated">Sắp xếp: mới cập nhật</option>
+        <option value="created">Sắp xếp: mới tạo</option>
+      </select></div>
+    </div>
+    <div class="mg-sumrow"><label class="mg-allck"><input type="checkbox" id="mgAll"><span>Chọn tất cả</span></label><div class="lp-sum" id="mgSum"></div></div>
+  </div>
+  <div class="mg-wrap" id="mgWrap">
+    <div class="mg-head"><span></span><span>Mã</span><span>Vị trí</span><span>Ảnh</span><span>Nội dung</span><span>Trạng thái</span><span>Phụ trách</span><span>Hạn xử lý</span><span></span></div>
+    <div class="mg-list" id="mgList"></div>
+  </div>
+  <div class="mg-bulk" id="mgBulk" hidden>
+    <b id="mgSelN"></b>
+    <div class="mg-bbtns">
+      <button class="btn" id="mgBStatus">Trạng thái…</button>
+      <button class="btn" id="mgBOwner">Phụ trách…</button>
+      <button class="btn" id="mgBDue">Hạn xử lý…</button>
+      <button class="link-btn" id="mgBClear">Bỏ chọn</button>
+    </div>
+  </div>
 </div>
 
 <!-- ============ PROJECT INFO PANEL ============ -->

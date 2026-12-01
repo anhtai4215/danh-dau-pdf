@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '2.9.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -914,6 +914,7 @@ $('#pjMenu').onclick = () => { const pid = S.project.id, team = Cloud.isCloud(pi
   ...(Cloud.enabled ? [team ? { label: t("Thành viên & phân quyền"), icon: 'i-users', action: membersDialog } : { label: t("Làm việc nhóm (chia sẻ dự án)…"), icon: 'i-users', action: shareDialog }] : []),
   ...(team && Cloud.canCreate(pid) ? [{ label: t("Phiên bản & khôi phục"), icon: 'i-history', action: versionsDialog }] : []),
   ...(Cloud.canManageDwg(pid) ? [{ label: t("Sửa thông tin dự án"), icon: 'i-edit', action: () => openProjPanel(S.project) }] : []),
+  { label: t("Bảng quản lý ghi chú"), icon: 'i-list', action: () => openMgr() },
   { label: t("Công tác thi công ({0})", [worksOf(S.project).length]), icon: 'k-tick', action: worksDialog },
   { label: t("Lập báo cáo PDF"), icon: 'i-export', action: () => openReport() },
   { label: t("Xuất danh sách Excel (.xlsx)"), icon: 'i-list', action: exportXlsx },
@@ -996,6 +997,7 @@ function closeViewer() {
   try { S.doc?.destroy(); } catch {}
   S.doc = null; S.page = null; S.drawing = null; S.base = null;
   showScreen('project'); renderProject();
+  if (MG.back) { MG.back = false; setTimeout(() => openMgr(true), 30); } // v2.9: mở từ Bảng quản lý → quay lại bảng
 }
 
 let renderGen = 0, baseTask = null, detailTask = null, detailTimer = null;
@@ -1764,7 +1766,7 @@ async function addPhotos(files) {
   try {
     let i = 0;
     for (const f of files) { i++; $('#busyText').textContent = t("Đang lưu ảnh {0}/{1}…", [i, files.length]); await savePhoto(m, f); }
-    if (S.cur === m) renderSheetPhotos(); renderMarks();
+    if (S.cur === m) renderSheetPhotos(); renderMarks(); mgRefreshRow(m, true);
     toast(t("Đã thêm {0} ảnh vào {1}", [files.length, markCode(m)]));
   } catch (e) { console.error(e); modal({ title: t("Không lưu được ảnh"), html: esc(e.message || e) }); }
   finally { unbusy(); }
@@ -1778,8 +1780,8 @@ async function addPhotos(files) {
 /* ---- In-app camera: the page never leaves the app, so Android cannot close it while the camera is open
    (which used to lose the photo just taken). Falls back to the phone's camera app if not available. ---- */
 const CAM = { stream: null, track: null, facing: 'environment', saving: Promise.resolve(), n: 0, busy: false };
-async function openCamera() {
-  const m = S.cur; if (!m || CAM.opening) return;
+async function openCamera(m = S.cur) {
+  if (!m || CAM.opening) return;
   CAM.opening = true; try { await openCamera0(m); } finally { CAM.opening = false; }
 }
 async function openCamera0(m) {
@@ -1815,7 +1817,7 @@ function stopStream() {
 function closeCameraNow() {
   stopStream(); $('#camView').hidden = true;
   const m = targetMarker();
-  CAM.saving.then(() => { if (m && S.cur === m) renderSheetPhotos(); renderMarks(); if (CAM.n) toast(t("Đã thêm {0} ảnh vào {1}", [CAM.n, markCode(m)])); });
+  CAM.saving.then(() => { if (m && S.cur === m) renderSheetPhotos(); renderMarks(); mgRefreshRow(m, !!CAM.n); if (CAM.n) toast(t("Đã thêm {0} ảnh vào {1}", [CAM.n, markCode(m)])); });
 }
 async function grabFrame() {
   // Full-resolution still where supported (Chrome Android), otherwise a frame of the live video.
@@ -1949,7 +1951,7 @@ $('#shPhotoDl').onclick = async () => { const m = S.cur; if (m && Cloud.isCloud(
 const PV = { m: null, i: 0, z: 1, px: 0, py: 0 };
 function openPhotoViewer(m, i) {
   PV.m = m; PV.i = i; $('#photoViewer').hidden = false;
-  pushLayer('photo', () => { $('#photoViewer').hidden = true; $('#pvImg').src = ''; });
+  pushLayer('photo', () => { $('#photoViewer').hidden = true; $('#pvImg').src = ''; mgRefreshRow(PV.m); });
   showPV();
 }
 function showPV() {
@@ -1964,7 +1966,11 @@ function showPV() {
   $('#pvCapIn').value = ph.cap || '';
   $('#pvPrev').hidden = PV.i === 0; $('#pvNext').hidden = PV.i === ids.length - 1;
   const ed = Cloud.canEditMark(PV.m); $('#pvEdit').hidden = $('#pvDelete').hidden = !ed; $('#pvCapIn').readOnly = !ed;
-  if (!ph.blob) $('#pvImg').src = blobURL('t' + ph.id, ph.thumb);
+  if (!ph.blob) {
+    $('#pvImg').src = blobURL('t' + ph.id, ph.thumb);
+    // v2.9: ảnh đầy đủ chưa về máy (dự án nhóm) → tải ngay ảnh này, không chờ lượt tải nền
+    if (Cloud.isCloud(PV.m.projectId)) { const id = ph.id; Cloud.ensurePhotos(PV.m.projectId, [id]).then(() => { if (!$('#photoViewer').hidden && PV.m?.photoIds[PV.i] === id && S.photos.get(id)?.blob) showPV(); }).catch(() => {}); }
+  }
 }
 function pvApply() { $('#pvImg').style.transform = `translate(${PV.px}px,${PV.py}px) scale(${PV.z})`; }
 $('#pvClose').onclick = () => closeLayer('photo');
@@ -2136,6 +2142,7 @@ function updateFilterUI() {
 function afterFilter() {
   updateFilterUI(); renderMarks(); if (!$('#listPanel').hidden) renderList(); if (S.cur && !sheet.hidden) updateNav();
   if ($('#project').classList.contains('active')) renderProject();
+  if (mgOpen()) { MG.limit = 60; renderMgr(); }
 }
 async function openFilter(proj = false) {
   proj = proj === true;
@@ -2251,6 +2258,284 @@ async function jumpToMarker(m) {
   await focusBase(x, y, Math.max(3, S.view.s), 0.5, 0.33);
   mkLayer.querySelector(`[data-id="${m.id}"]`)?.classList.add('flash');
   openSheet(m);
+}
+
+/* ======================= v2.9: BẢNG QUẢN LÝ GHI CHÚ (toàn dự án) =======================
+   Mỗi dòng: mã · ô vị trí cắt từ bản vẽ (có ký hiệu điểm) · ảnh · nội dung · trạng thái · phụ trách · hạn · nút Chi tiết.
+   Sửa nhanh ngay trên dòng; chọn nhiều dòng để đổi trạng thái / phụ trách / hạn một lần. Lọc bằng bộ lọc của màn hình dự án. */
+const MG = { sel: new Set(), limit: 60, items: [], back: false, scroll: 0, dirty: false, io: null };
+const mgOpen = () => !$('#mgrPanel').hidden;
+function openMgr(keep = false) {
+  if (!S.project) return;
+  if (!keep) { MG.sel.clear(); MG.limit = 60; MG.scroll = 0; $('#mgSearch').value = ''; }
+  $('#mgSub').textContent = S.project.name;
+  $('#mgrPanel').hidden = false;
+  pushLayer('mgr', () => { $('#mgrPanel').hidden = true; $('#mgBulk').hidden = true; if ($('#project').classList.contains('active')) renderProject(); });
+  fillOwnerList(); renderMgr();
+  if (keep) requestAnimationFrame(() => { $('#mgWrap').scrollTop = MG.scroll; });
+}
+function mgSortKey() { try { const v = localStorage.getItem('pm.mgSort'); return LIST_SORTS[v] ? v : 'code'; } catch { return 'code'; } }
+$('#mgSort').value = mgSortKey();
+$('#mgSort').onchange = () => { try { localStorage.setItem('pm.mgSort', $('#mgSort').value); } catch {} MG.limit = 60; renderMgr(); };
+$('#mgSearch').addEventListener('input', () => { MG.limit = 60; renderMgr(); });
+$('#mgClose').onclick = () => closeLayer('mgr');
+$('#mgFilter').onclick = () => openFilter(true);
+$('#pjMgr').onclick = () => openMgr();
+function mgFiltered() {
+  const q = $('#mgSearch').value.trim().toLowerCase(), sk = LIST_SORTS[$('#mgSort').value] ? $('#mgSort').value : 'code';
+  const dOrd = id => S.drawings.findIndex(d => d.id === id);
+  const sorter = sk === 'code' ? (a, b) => dOrd(a.drawingId) - dOrd(b.drawingId) || a.page - b.page || codeCmp(a, b) : LIST_SORTS[sk];
+  return { sk, ms: S.markers.filter(passProj).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)).sort(sorter) };
+}
+function renderMgr() {
+  if (!mgOpen() || !S.project) return;
+  if ($('#mgrPanel').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select')) { MG.dirty = true; return; } // đang gõ: vẽ lại sau
+  MG.dirty = false;
+  const { sk, ms } = mgFiltered(), all = S.markers;
+  MG.items = ms;
+  for (const id of [...MG.sel]) if (!all.some(m => m.id === id)) MG.sel.delete(id);
+  const fOn = filterActive(true), open = ms.filter(m => !isClosed(m)).length, over = ms.filter(isOverdue).length;
+  $('#mgFilterDot').hidden = !fOn;
+  $('#mgSum').innerHTML = t("<b>{0}</b>{1} điểm · {2} chưa xong{3}{4}", [ms.length, ms.length !== all.length ? '/' + all.length : '', open, over ? t(" · <span style=\"color:#dc2626\">{0} quá hạn</span>", [over]) : '', fOn ? t(" · lọc: {0}", [esc(filterSummary(true))]) : '']);
+  const box = $('#mgList'); box.innerHTML = '';
+  MG.io?.disconnect();
+  MG.io = 'IntersectionObserver' in window ? new IntersectionObserver(ents => ents.forEach(e => { if (e.isIntersecting) { MG.io.unobserve(e.target); const m = S.markers.find(x => x.id === e.target.dataset.crop); if (m) needCrop(m); } }), { root: $('#mgWrap'), rootMargin: '400px' }) : null;
+  if (!ms.length) { box.innerHTML = `<div class="empty"><p>${all.length ? t("Không có điểm phù hợp.") : t("Chưa có điểm ghi nhận nào.<br>Bấm “Đánh dấu”, chọn loại rồi chạm/kéo trên bản vẽ.")}</p></div>`; mgBulkUI(); return; }
+  const frag = document.createDocumentFragment(); let lastDwg = null;
+  ms.slice(0, MG.limit).forEach(m => {
+    if (sk === 'code' && m.drawingId !== lastDwg) {
+      lastDwg = m.drawingId; const g = document.createElement('div'); g.className = 'mg-grp';
+      g.textContent = `${dwgName(m.drawingId) || t("(bản vẽ chưa tải về)")} (${ms.filter(x => x.drawingId === m.drawingId).length})`; frag.appendChild(g);
+    }
+    frag.appendChild(mgRow(m));
+  });
+  if (ms.length > MG.limit) {
+    const more = document.createElement('button'); more.className = 'mg-more'; more.textContent = t("Hiện thêm ({0} điểm nữa)", [ms.length - MG.limit]);
+    more.onclick = () => { MG.limit += 100; MG.scroll = $('#mgWrap').scrollTop; renderMgr(); $('#mgWrap').scrollTop = MG.scroll; };
+    frag.appendChild(more);
+  }
+  box.appendChild(frag);
+  box.querySelectorAll('[data-crop]').forEach(el => { if (MG.io) MG.io.observe(el); else { const m = S.markers.find(x => x.id === el.dataset.crop); if (m) needCrop(m); } });
+  mgBulkUI();
+}
+function mgRow(m) {
+  const st = stOf(m), ed = Cloud.canEditMark(m), wp = workProg(m), el = document.createElement('div');
+  el.className = 'mg-row' + (MG.sel.has(m.id) ? ' picked' : ''); el.dataset.id = m.id; el.style.setProperty('--c', st.color);
+  const phs = m.photoIds.map(id => S.photos.get(id)).filter(Boolean), nPh = m.photoIds.length;
+  const show = phs.slice(0, ed ? 3 : 4);
+  let ph = show.map((p, i) => `<button data-ph="${i}" style="background-image:url('${blobURL('t' + p.id, p.thumb)}')" aria-label="${esc(t("Xem ảnh"))}">${i === show.length - 1 && nPh > show.length ? `<b>+${nPh - show.length}</b>` : ''}</button>`).join('');
+  if (ed) ph += `<button class="mg-addph" data-act="addph" aria-label="${esc(t("Thêm ảnh"))}" title="${esc(t("Thêm ảnh"))}"><svg><use href="#i-camera"/></svg></button>`;
+  if (!nPh && !ed) ph = `<span class="mg-noph">${esc(t("Chưa có ảnh"))}</span>`;
+  let stHtml;
+  if (wp) {
+    const can = Cloud.canTick(m.projectId);
+    stHtml = `<div class="mg-prog"><span class="pill" style="background:${st.color}">${wp.done}/${wp.total}</span><small>${esc(wp.w.name)}${wp.next ? ' · ' + esc(t("Kế tiếp: {0}", [wp.next.name])) : ''}</small>` +
+      (wp.next && can ? `<button class="btn primary" data-act="tick">${esc(t("Xong bước này"))}</button>` : '') + `</div>`;
+  } else stHtml = `<select data-f="status" ${ed ? '' : 'disabled'} aria-label="${esc(t("Trạng thái"))}">${flowOf(m.cat).map(k => `<option value="${k}" ${m.status === k || (!ST[m.status] && k === flowOf(m.cat)[0]) ? 'selected' : ''}>${esc(t(ST[k].label))}</option>`).join('')}</select>`;
+  const meta = [t("tr.{0}", [m.page]), t("Tạo {0}", [fmtDate(m.created).slice(0, 10)]), m.by ? creatorName(m.by) : ''].filter(Boolean).join(' · ');
+  el.innerHTML = `<label class="mg-ck"><input type="checkbox" data-sel ${MG.sel.has(m.id) ? 'checked' : ''} aria-label="${esc(t("Chọn"))}"></label>
+    <div class="mg-code"><span class="code" style="background:${st.color}">${esc(markCode(m))}</span><small>${esc(t(CATS[m.cat].name))} · ${esc(t(KINDS[m.kind]))}</small></div>
+    <button class="mg-loc" data-act="detail" title="${esc(t("Mở bản vẽ tại điểm này"))}"><div class="mg-crop" data-crop="${m.id}">${cropInner(m)}</div><small>${esc(dwgName(m.drawingId))} · ${esc(t("tr.{0}", [m.page]))}</small></button>
+    <div class="mg-ph">${ph}</div>
+    <div class="mg-txt"><b class="${m.title ? '' : 'empty-t'}">${esc(m.title || t("(chưa có tiêu đề)"))}</b>${m.note ? `<p>${esc(m.note)}</p>` : ''}<small>${esc(meta)}</small></div>
+    <div class="mg-st">${stHtml}</div>
+    <label class="mg-own"><span>${esc(t("Phụ trách"))}</span><input type="text" data-f="owner" list="ownerList" value="${esc(m.owner || '')}" placeholder="${esc(t("Đơn vị / người xử lý"))}" autocomplete="off" ${ed ? '' : 'disabled'}></label>
+    <label class="mg-due"><span>${esc(t("Hạn xử lý"))}</span><input type="date" data-f="due" value="${esc(m.due || '')}" class="${isOverdue(m) ? 'over' : ''}" ${ed ? '' : 'disabled'}></label>
+    <button class="btn mg-go" data-act="detail">${esc(t("Chi tiết"))}</button>`;
+  return el;
+}
+/** cập nhật lại một dòng (sau khi sửa / thêm ảnh / nhận thay đổi) */
+function mgRefreshRow(m, flash) {
+  if (!mgOpen() || !m) return;
+  const old = $(`#mgList .mg-row[data-id="${m.id}"]`); if (!old) return;
+  const el = mgRow(m); old.replaceWith(el);
+  el.querySelectorAll('[data-crop]').forEach(c => needCrop(m));
+  if (flash) el.classList.add('saved');
+}
+$('#mgList').addEventListener('click', async e => {
+  const row = e.target.closest('.mg-row'); if (!row) return;
+  const m = S.markers.find(x => x.id === row.dataset.id); if (!m) return;
+  const ph = e.target.closest('[data-ph]');
+  if (ph) { openPhotoViewer(m, +ph.dataset.ph); return; }
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'detail') mgDetail(m);
+  else if (act === 'addph') {
+    if (!Cloud.canEditMark(m)) return;
+    menu([{ label: t("Chụp ảnh"), icon: 'i-camera', action: () => openCamera(m) },
+      { label: t("Thư viện"), icon: 'i-image', action: () => { photoTarget = m.id; $('#inGallery').click(); } }]);
+  } else if (act === 'tick') {
+    const p = workProg(m); if (!p?.next) return;
+    if (await tickStep(m, p.next.id, todayISO())) { mgRefreshRow(m, true); toast(t("Đã xong bước “{0}” · {1}", [p.next.name, progTxt(m)])); }
+  }
+});
+$('#mgList').addEventListener('change', async e => {
+  const row = e.target.closest('.mg-row'); if (!row) return;
+  const m = S.markers.find(x => x.id === row.dataset.id); if (!m) return;
+  if (e.target.matches('[data-sel]')) { if (e.target.checked) MG.sel.add(m.id); else MG.sel.delete(m.id); row.classList.toggle('picked', e.target.checked); mgBulkUI(); return; }
+  const f = e.target.dataset.f; if (!f || !Cloud.canEditMark(m)) return;
+  const v = f === 'owner' ? e.target.value.trim() : e.target.value;
+  if ((m[f] || '') === v) return;
+  m[f] = v; await saveMarker(m);
+  if (f === 'owner') fillOwnerList();
+  mgRefreshRow(m, true);
+});
+$('#mgrPanel').addEventListener('focusout', () => { if (MG.dirty) setTimeout(() => { if (MG.dirty) renderMgr(); }, 60); });
+/** mở bản vẽ tại điểm + thẻ chi tiết; đóng bản vẽ thì quay lại bảng ở đúng chỗ đang xem */
+async function mgDetail(m) {
+  MG.scroll = $('#mgWrap').scrollTop; MG.back = true;
+  closeLayer('mgr'); await sleep(80);
+  await jumpFromProj(m);
+  if (S.drawing?.id !== m.drawingId) MG.back = false; // không mở được bản vẽ → ở lại màn hình dự án
+}
+/* ---- chọn nhiều dòng → đổi một lần ---- */
+function mgBulkUI() {
+  const n = MG.sel.size, shown = MG.items.length;
+  $('#mgBulk').hidden = !n || !mgOpen();
+  $('#mgSelN').textContent = t("Đã chọn {0} điểm", [n]);
+  const all = $('#mgAll'); all.checked = !!shown && MG.items.every(m => MG.sel.has(m.id)); all.indeterminate = !all.checked && MG.items.some(m => MG.sel.has(m.id));
+}
+$('#mgAll').onchange = e => { MG.items.forEach(m => e.target.checked ? MG.sel.add(m.id) : MG.sel.delete(m.id)); renderMgr(); };
+$('#mgBClear').onclick = () => { MG.sel.clear(); renderMgr(); };
+const mgPicked = () => S.markers.filter(m => MG.sel.has(m.id));
+async function mgApply(fn, what) {
+  const ms = mgPicked(); let ok = 0, skip = 0;
+  busy(t("Đang cập nhật {0} điểm…", [ms.length]));
+  try { for (const m of ms) { if (!Cloud.canEditMark(m) || fn(m) === false) { skip++; continue; } await saveMarker(m); ok++; } }
+  finally { unbusy(); }
+  MG.sel.clear(); renderMgr();
+  toast(t("Đã đổi {0} cho {1} điểm", [what, ok]) + (skip ? t(" · bỏ qua {0} điểm (không có quyền hoặc trạng thái tự tính theo công tác)", [skip]) : ''), 4500);
+}
+$('#mgBStatus').onclick = async () => {
+  const ms = mgPicked(), cats = [...new Set(ms.map(m => m.cat))];
+  const opts = cats.length === 1 ? flowOf(cats[0]).map(k => [k, t(ST[k].label)])
+    : [['_0', t("Bước đầu (Cần xử lý / Mới ghi nhận / Ghi nhận)")], ['_1', t("Đang xử lý (bước tiếp theo)")], ['_c', t("Đã xong / Đã đóng / Đã duyệt")]];
+  const v = await modal({
+    title: t("Đổi trạng thái {0} điểm", [ms.length]),
+    html: `<label class="mg-f"><span>${esc(t("Trạng thái mới"))}</span><select id="mgSt">${opts.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>` +
+      (cats.length > 1 ? `<p class="mg-note">${esc(t("Các điểm thuộc nhiều loại – mỗi loại có trạng thái riêng nên chọn theo mức; app tự đổi sang trạng thái tương ứng của từng loại."))}</p>` : ''),
+    buttons: [{ label: t("Hủy"), value: null }, { label: t("Áp dụng"), cls: 'primary', value: () => $('#mgSt').value }],
+  });
+  if (!v) return;
+  const label = opts.find(o => o[0] === v)[1];
+  await mgApply(m => {
+    if (workProg(m)) return false; // điểm Hiện trạng theo công tác: trạng thái tự tính theo bước
+    const fl = flowOf(m.cat);
+    m.status = v === '_0' ? fl[0] : v === '_1' ? fl[1] : v === '_c' ? fl.find(k => ST[k].closed) : v;
+  }, t("trạng thái “{0}”", [label]));
+};
+$('#mgBOwner').onclick = async () => {
+  fillOwnerList();
+  const v = await modal({
+    title: t("Phụ trách cho {0} điểm", [MG.sel.size]),
+    html: `<label class="mg-f"><span>${esc(t("Phụ trách"))}</span><input type="text" id="mgOw" list="ownerList" autocomplete="off" placeholder="${esc(t("Đơn vị / người xử lý"))}"></label><p class="mg-note">${esc(t("Để trống rồi bấm Áp dụng để xóa phụ trách."))}</p>`,
+    buttons: [{ label: t("Hủy"), value: null }, { label: t("Áp dụng"), cls: 'primary', value: () => $('#mgOw').value.trim() }],
+    onOpen: b => setTimeout(() => $('#mgOw', b).focus(), 50),
+  });
+  if (v == null) return;
+  await mgApply(m => { m.owner = v; }, t("phụ trách"));
+  fillOwnerList();
+};
+$('#mgBDue').onclick = async () => {
+  const v = await modal({
+    title: t("Hạn xử lý cho {0} điểm", [MG.sel.size]),
+    html: `<label class="mg-f"><span>${esc(t("Hạn xử lý"))}</span><input type="date" id="mgDu" value="${todayISO()}"></label>`,
+    buttons: [{ label: t("Hủy"), value: null }, { label: t("Xóa hạn"), value: '' }, { label: t("Áp dụng"), cls: 'primary', value: () => $('#mgDu').value }],
+  });
+  if (v == null) return;
+  await mgApply(m => { m.due = v; }, t("hạn xử lý"));
+};
+
+/* ---- ô vị trí: cắt một vùng bản vẽ quanh điểm (vẽ trang PDF một lần, cắt cho mọi điểm trên trang đó; lưu tạm trong phiên) ---- */
+const CROP = { cache: new Map(), q: new Set(), busy: false, W: 320, H: 240 };
+const cropSig = m => [m.drawingId, m.page, m.kind, m.x, m.y, m.x2, m.y2].join('|');
+const apT = (T, x, y) => [T[0] * x + T[2] * y + T[4], T[1] * x + T[3] * y + T[5]];
+function cropInner(m) {
+  const c = CROP.cache.get(m.id);
+  if (!c || c.sig !== cropSig(m)) return `<div class="mg-wait">${esc(t("Đang cắt vị trí…"))}</div>`;
+  if (c.err) return `<div class="mg-wait">${esc(c.err)}</div>`;
+  return `<img src="${c.url}" alt="">` + cropOverlay(m, c);
+}
+/** ký hiệu + hình của điểm vẽ đè lên ảnh cắt (SVG – đổi màu theo trạng thái không cần cắt lại) */
+function cropOverlay(m, c) {
+  // ô cắt 320×240 hiển thị cỡ ~160–180 px → nét và ký hiệu vẽ gấp đôi để nhìn rõ
+  const col = stOf(m).color, toC = (x, y) => { const [a, b] = apT(c.T, x, y); return [(a - c.sx) * c.f, (b - c.sy) * c.f]; };
+  const g = markGeom(m, toC), lbl = nLabel(m), f1 = v => v.toFixed(1);
+  let s = '';
+  if (g.tick) { const d = tickD(g.poly), w = Math.min(g.poly[2][0] - g.poly[0][0], g.poly[2][1] - g.poly[0][1]), sw = clamp(w * 0.13, 4, 14);
+    s += `<path d="${d}" fill="none" stroke="#fff" stroke-width="${f1(sw + 4)}" stroke-linecap="round" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="${col}" stroke-width="${f1(sw)}" stroke-linecap="round" stroke-linejoin="round"/>`; }
+  else if (g.poly) { const d = m.kind === 'cloud' ? segsToD(cloudSegs(g.poly, clamp(Math.min(g.poly[2][0] - g.poly[0][0], g.poly[2][1] - g.poly[0][1]) / 3.5, 8, 30))) : `M ${g.poly.map(p => p.map(f1).join(' ')).join(' L ')} Z`;
+    s += `<path d="${d}" fill="${col}" fill-opacity=".14" stroke="#fff" stroke-width="9"/><path d="${d}" fill="none" stroke="${col}" stroke-width="4.5"/>`; }
+  else if (g.tip) { const [tx, ty] = g.tip, [ux, uy] = g.tail, a = Math.atan2(ty - uy, tx - ux), h = 22;
+    const p1 = [tx - h * Math.cos(a - 0.45), ty - h * Math.sin(a - 0.45)].map(f1), p2 = [tx - h * Math.cos(a + 0.45), ty - h * Math.sin(a + 0.45)].map(f1);
+    s += `<path d="M ${f1(ux)} ${f1(uy)} L ${f1(tx)} ${f1(ty)}" stroke="#fff" stroke-width="10"/><path d="M ${f1(ux)} ${f1(uy)} L ${f1(tx)} ${f1(ty)}" stroke="${col}" stroke-width="5"/><path d="M ${f1(tx)} ${f1(ty)} L ${p1.join(' ')} L ${p2.join(' ')} Z" fill="${col}" stroke="#fff" stroke-width="2.5"/>`; }
+  const [ax, ay] = g.anchor;
+  if (m.kind === 'point') s += `<line x1="${f1(ax)}" y1="${f1(ay - 44)}" x2="${f1(ax)}" y2="${f1(ay - 6)}" stroke="#fff" stroke-width="9" stroke-linecap="round"/><line x1="${f1(ax)}" y1="${f1(ay - 44)}" x2="${f1(ax)}" y2="${f1(ay - 6)}" stroke="${col}" stroke-width="4.6" stroke-linecap="round"/><circle cx="${f1(ax)}" cy="${f1(ay)}" r="6.5" fill="${col}" stroke="#fff" stroke-width="2.8"/>` + symbolInner(m.cat, col, lbl, 24, ax, ay - 66);
+  else if (m.kind !== 'tick') s += symbolInner(m.cat, col, lbl, 21, clamp(ax, 24, CROP.W - 24), clamp(ay, 24, CROP.H - 24));
+  return `<svg viewBox="0 0 ${CROP.W} ${CROP.H}" preserveAspectRatio="none">${s}</svg>`;
+}
+function needCrop(m) {
+  const c = CROP.cache.get(m.id); if (c && c.sig === cropSig(m)) { mgPaintCrop(m); return; }
+  CROP.q.add(m.id); cropWorker();
+}
+function mgPaintCrop(m) { const el = $(`#mgList [data-crop="${m.id}"]`); if (el) el.innerHTML = cropInner(m); }
+/** khung cắt (theo điểm ảnh của trang đã vẽ): đủ rộng để nhận ra vị trí – tối thiểu 16% cạnh dài của trang */
+function cropBox(m, T, W, H) {
+  const g = markGeom(m, (x, y) => apT(T, x, y)), pts = g.poly || (g.tip ? [g.tip, g.tail] : [g.anchor]);
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const R = CROP.H / CROP.W, cw = Math.max(0.16 * Math.max(W, H), (x1 - x0) * 1.5, (y1 - y0) * 1.5 / R), ch = cw * R;
+  let cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; if (m.kind === 'point') cy -= ch * 0.18; // ký hiệu điểm nằm phía trên mũi ghim
+  let sx = cx - cw / 2, sy = cy - ch / 2;
+  if (cw < W) sx = clamp(sx, 0, W - cw); if (ch < H) sy = clamp(sy, 0, H - ch);
+  return { sx, sy, cw, ch, f: CROP.W / cw };
+}
+async function cropWorker() {
+  if (CROP.busy) return; CROP.busy = true;
+  const docs = new Map();
+  try {
+    while (CROP.q.size && S.project) {
+      const first = S.markers.find(x => x.id === CROP.q.values().next().value);
+      if (!first) { CROP.q.delete(CROP.q.values().next().value); continue; }
+      const did = first.drawingId, pg = first.page, pid = S.project.id;
+      const group = S.markers.filter(m => m.drawingId === did && m.page === pg);
+      group.forEach(m => CROP.q.delete(m.id));
+      const todo = group.filter(m => { const c = CROP.cache.get(m.id); return !c || c.sig !== cropSig(m); });
+      if (!todo.length) { group.forEach(mgPaintCrop); continue; }
+      try {
+        let doc = docs.get(did);
+        if (!doc) {
+          let rec = await DB.get('pdfs', did);
+          if (!rec?.blob && Cloud.isCloud(pid)) rec = { blob: await Cloud.fetchPdf(did, pid) };
+          if (!rec?.blob) throw new Error(t("Chưa có bản vẽ trên máy"));
+          doc = await pdfjsLib.getDocument({ data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise; docs.set(did, doc);
+        }
+        const page = await doc.getPage(clamp(pg, 1, doc.numPages)), vp1 = page.getViewport({ scale: 1 });
+        const k = Math.min(2400 / Math.max(vp1.width, vp1.height), Math.sqrt(5e6 / (vp1.width * vp1.height)));
+        const vp = page.getViewport({ scale: k }), cv = document.createElement('canvas');
+        cv.width = Math.floor(vp.width); cv.height = Math.floor(vp.height);
+        const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        const T = vp.transform.slice();
+        for (const m of todo) {
+          const b = cropBox(m, T, cv.width, cv.height), out = document.createElement('canvas'); out.width = CROP.W; out.height = CROP.H;
+          const oc = out.getContext('2d'); oc.fillStyle = '#fff'; oc.fillRect(0, 0, CROP.W, CROP.H);
+          oc.drawImage(cv, b.sx, b.sy, b.cw, b.ch, 0, 0, CROP.W, CROP.H);
+          const blob = await canvasToBlob(out, 'image/jpeg', 0.85), old = CROP.cache.get(m.id);
+          if (old?.url) URL.revokeObjectURL(old.url);
+          CROP.cache.set(m.id, { sig: cropSig(m), url: URL.createObjectURL(blob), T, sx: b.sx, sy: b.sy, f: b.f });
+          mgPaintCrop(m);
+        }
+        cv.width = cv.height = 0; page.cleanup();
+      } catch (e) {
+        console.warn('crop', e);
+        const msg = navigator.onLine ? t("Không tải được bản vẽ") : t("Cần có mạng để tải bản vẽ");
+        todo.forEach(m => { CROP.cache.set(m.id, { sig: cropSig(m), err: msg }); mgPaintCrop(m); });
+      }
+    }
+  } finally {
+    docs.forEach(d => { try { d.destroy(); } catch {} });
+    CROP.busy = false;
+    if (CROP.q.size && S.project) cropWorker();
+  }
 }
 
 /* ======================= PDF: fonts, vector marks ======================= */
@@ -2902,7 +3187,7 @@ function xlsxSheet(rows, { widths = [], header = true, freeze = true, filter = t
   const out = rows.map((r, ri) => `<row r="${ri + 1}">${r.map((c, ci) => {
     const cell = (c && typeof c === 'object') ? c : { v: c }, ref = xCol(ci) + (ri + 1), st = cell.s ? ` s="${cell.s}"` : '';
     if (cell.v === '' || cell.v == null) return `<c r="${ref}"${st}/>`;
-    if (typeof cell.v === 'number') return `<c r="${ref}"${st}><v>${cell.v}</v></c>`;
+    if (typeof cell.v === 'number') return Number.isFinite(cell.v) ? `<c r="${ref}"${st}><v>${cell.v}</v></c>` : `<c r="${ref}"${st}/>`; // NaN/Infinity làm hỏng file
     return `<c r="${ref}"${st} t="inlineStr"><is><t xml:space="preserve">${xEsc(cell.v)}</t></is></c>`;
   }).join('')}</row>`).join('');
   const nCols = Math.max(...rows.map(r => r.length)), last = xCol(nCols - 1) + rows.length;
@@ -2913,6 +3198,11 @@ function xlsxSheet(rows, { widths = [], header = true, freeze = true, filter = t
     `<sheetData>${out}</sheetData>` + (filter && header ? `<autoFilter ref="A1:${last}"/>` : '') +
     `<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>`;
 }
+/** v2.8.1: Excel chỉ chấp nhận MỘT khối <definedNames> trong workbook.xml (bản 2.8.0 ghi mỗi sheet có bộ lọc một khối → file hỏng khi có sheet công tác). */
+const xDefNames = sheets => {
+  const dn = sheets.map((sh, i) => sh.filterRef ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xEsc(sh.name.slice(0, 31))}'!${sh.filterRef}</definedName>` : '').join('');
+  return dn ? `<definedNames>${dn}</definedNames>` : '';
+};
 async function buildXlsx(sheets, statusColors) {
   // style indexes: 1 header, 2 text, 3 centered text, 4 date, 5 number, 6 overdue (red bold), 7 title, 8 label, 9.. status colours
   const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', '<fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>',
@@ -2939,7 +3229,7 @@ async function buildXlsx(sheets, statusColors) {
   const entries = [
     { name: '[Content_Types].xml', blob: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`) },
     { name: '_rels/.rels', blob: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`) },
-    { name: 'xl/workbook.xml', blob: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sh, i) => `<sheet name="${xEsc(sh.name.slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${sheets.map((sh, i) => sh.filterRef ? `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xEsc(sh.name.slice(0, 31))}'!${sh.filterRef}</definedName></definedNames>` : '').join('')}</workbook>`) },
+    { name: 'xl/workbook.xml', blob: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sh, i) => `<sheet name="${xEsc(sh.name.slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${xDefNames(sheets)}</workbook>`) },
     { name: 'xl/_rels/workbook.xml.rels', blob: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`) },
     { name: 'xl/styles.xml', blob: enc(styles) },
     ...sheets.map((sh, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, blob: enc(sh.xml) })),
@@ -3199,6 +3489,7 @@ function refreshUI() {
   if ($('#home').classList.contains('active')) { renderHome(); return; }
   if (!S.project) return;
   if ($('#project').classList.contains('active')) { renderProject(); if (!$('#listPanel').hidden && LS.proj) renderList(); }
+  if (mgOpen()) renderMgr(); // v2.9
   if (S.drawing && S.base) {
     renderMarks(); updateCounts(); updateFilterUI();
     if (!$('#listPanel').hidden && !LS.proj) renderList();

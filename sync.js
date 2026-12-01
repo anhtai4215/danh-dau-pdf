@@ -89,7 +89,7 @@ function fromRemote(store, pid, id, d, local) {
 const C = {
   enabled: false, A: null, user: null, H: {}, raw: null,
   pids: new Set(), roles: new Map(), watch: new Map(), caught: new Map(),
-  gone: new Set(), flushing: false, flushTimer: null, backoff: 0, lastErr: '', dlBusy: false, projUnsub: null, started: false, waiters: [],
+  gone: new Set(), flushing: false, flushTimer: null, flushAt: 0, again: false, backoff: 0, lastErr: '', dlBusy: false, dlAgain: false, fg: 0, projUnsub: null, started: false, waiters: [],
 };
 export const Cloud = {
   /** deps: { raw: {get, put, del, all, byIdx}, hooks: {onRemote, onProjects, onGone, onStatus, toast} } */
@@ -148,7 +148,7 @@ export const Cloud = {
   },
   flush: () => schedule(0),
   shareProject, deleteProject, setMember, members, listSnapshots, makeSnapshot: (pid) => makeSnapshot(pid, 'manual'), restoreSnapshot,
-  fetchPdf, ensurePhotos, numberedMax,
+  fetchPdf: (id, pid) => fgPdf(id, pid), ensurePhotos, numberedMax,
   setCounters: (pid, cnt) => C.A.updateProject(pid, () => ({ cnt })),
   /** wait until pushes for a project are done (used before restoring) */
   async settle(pid, ms = 15000) { const end = Date.now() + ms; schedule(0); while (Date.now() < end) { if (!(await Cloud.pending(pid)) && !C.flushing) return true; await sleep(400); } return false; },
@@ -236,9 +236,10 @@ async function applyRemote(pid, coll, docs, fromServer) {
   if (!C.pids.has(pid)) return;
   const recs = [], dels = [];
   let maxSv = (await C.raw.get('sync', pid + ':' + coll))?.since || 0;
+  const mine = docs.length > 3 ? new Set((await C.raw.all('outbox')).map(o => o.k)) : null; // v2.9: đọc hộp thư đi một lần cho cả loạt
   for (const { id, data } of docs) {
     maxSv = Math.max(maxSv, data.sv || 0);
-    if (await C.raw.get('outbox', coll + '/' + id)) continue; // our own unsent change wins; it is sent next
+    if (mine ? mine.has(coll + '/' + id) : await C.raw.get('outbox', coll + '/' + id)) continue; // our own unsent change wins; it is sent next
     const local = await C.raw.get(coll, id);
     if (data.deleted) {
       if (local) { await C.raw.del(coll, id); if (coll === 'drawings') await C.raw.del('pdfs', id); dels.push(id); }
@@ -257,8 +258,8 @@ async function applyRemote(pid, coll, docs, fromServer) {
   if (recs.length) fetchNeeds();
 }
 async function onCaughtUp(pid) {
+  schedule(0); // v2.9: gửi ngay, không đợi lưu phiên bản trong ngày xong
   try { await autoSnap(pid); } catch (e) { console.warn('autosnap', e); }
-  schedule(200);
   C.waiters = C.waiters.filter(w => { if (w.pid === pid) { w.res(); return false; } return true; });
 }
 
@@ -267,27 +268,54 @@ async function queue(store, id, pid, del, info) {
   await C.raw.put('outbox', { k: store + '/' + id, store, id, pid, del: !!del, info: info || null, ts: Date.now() + Math.random() });
   schedule(700); C.H.onStatus?.();
 }
-function schedule(ms) { clearTimeout(C.flushTimer); C.flushTimer = setTimeout(flush, ms); }
-const ORDER = { projects: 0, drawings: 1, photos: 2, markers: 3 };
+/** v2.9: hẹn gửi sau ms – không lùi một lần hẹn sớm hơn (trước đây mỗi lần sửa lại lùi giờ gửi, sửa liên tục thì chưa gửi được) */
+function schedule(ms) {
+  const at = Date.now() + ms;
+  if (C.flushTimer && C.flushAt <= at) return;
+  clearTimeout(C.flushTimer); C.flushAt = at;
+  C.flushTimer = setTimeout(() => { C.flushTimer = null; flush(); }, ms);
+}
+/* v2.9: điểm (nhỏ) gửi trước bản vẽ và ảnh (nặng) – máy khác thấy điểm mới ngay, ảnh về sau */
+const ORDER = { projects: 0, markers: 1, drawings: 2, photos: 3 };
+const PHOTO_PAR = 3;  // số ảnh tải lên cùng lúc
+const BATCH_N = 200;  // số điểm gửi trong một lần ghi
+const NUM_N = 100;    // số điểm mới được cấp số trong một giao dịch
 async function flush() {
-  if (C.flushing || !C.user || !navigator.onLine) return;
-  // wait until each project has caught up with the server once (so the daily version is taken before our own changes)
-  C.flushing = true; C.H.onStatus?.();
-  let retry = false;
+  if (!C.user || !navigator.onLine) return;
+  if (C.flushing) { C.again = true; return; } // v2.9: có thay đổi mới trong lúc đang gửi → gửi tiếp ngay sau lượt này
+  C.flushing = true; C.again = false; C.H.onStatus?.();
+  let retry = false, wait = false;
   try {
-    const items = (await C.raw.all('outbox')).sort((a, b) => ORDER[a.store] - ORDER[b.store] || a.ts - b.ts);
-    for (const it of items) {
+    const all = (await C.raw.all('outbox')).sort((a, b) => ORDER[a.store] - ORDER[b.store] || a.ts - b.ts), items = [];
+    for (const it of all) {
       if (!C.pids.has(it.pid)) { await C.raw.del('outbox', it.k); continue; }
-      const cs = C.caught.get(it.pid); if (cs && !cs.done && Date.now() - cs.t0 < 20e3) { retry = true; continue; }
-      try {
-        await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k);
-        const now = await C.raw.get('outbox', it.k); if (now && now.ts === it.ts) await C.raw.del('outbox', it.k);
-        C.lastErr = ''; C.backoff = 0;
-      } catch (e) {
-        if (isPerm(e)) { await C.raw.del('outbox', it.k); await revert(it); C.H.toast?.(t("Không có quyền sửa nội dung này – đã lấy lại bản trên máy chủ")); }
-        else if (isNet(e)) { retry = true; break; }
-        else { console.warn('push', it.k, e); C.lastErr = e.message || String(e); retry = true; }
-      }
+      // wait until each project has caught up with the server once (so the daily version is taken before our own changes)
+      const cs = C.caught.get(it.pid); if (cs && !cs.done && Date.now() - cs.t0 < 20e3) { wait = true; continue; }
+      items.push(it);
+    }
+    const ok = it => { C.lastErr = ''; C.backoff = 0; return done(it); };
+    /** one item failed: true = stop this round (network) */
+    const fail = async (it, e) => {
+      if (isPerm(e)) { await C.raw.del('outbox', it.k); await revert(it); C.H.toast?.(t("Không có quyền sửa nội dung này – đã lấy lại bản trên máy chủ")); return false; }
+      if (isNet(e)) { retry = true; return true; }
+      console.warn('push', it.k, e); C.lastErr = e.message || String(e); retry = true; return false;
+    };
+    const one = async it => {
+      try { await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k); await ok(it); return false; }
+      catch (e) { return fail(it, e); }
+    };
+    let stop = false;
+    // 1. dự án
+    for (const it of items.filter(i => i.store === 'projects')) if (stop = await one(it)) break;
+    // 2. điểm: gom nhiều điểm vào một lần ghi; điểm mới cấp số cả loạt trong một giao dịch (v2.9)
+    if (!stop) stop = await pushMarkers(items.filter(i => i.store === 'markers'), ok, fail, one);
+    // 3. bản vẽ (PDF nặng) – lần lượt
+    if (!stop) for (const it of items.filter(i => i.store === 'drawings')) if (stop = await one(it)) break;
+    // 4. ảnh – vài ảnh cùng lúc
+    if (!stop) {
+      const q = items.filter(i => i.store === 'photos');
+      // có điểm mới trong lúc đang gửi ảnh (C.again) → dừng lấy ảnh tiếp, lượt sau gửi điểm trước rồi gửi nốt ảnh
+      await Promise.all(Array.from({ length: PHOTO_PAR }, async () => { while (q.length && !stop && !C.again) { if (await one(q.shift())) stop = true; } }));
     }
     // a project that never had a version (just shared): keep the first one as soon as its data is on the server
     for (const pid of new Set(items.map(i => i.pid))) if (C.pids.has(pid) && !(await Cloud.pending(pid))) {
@@ -296,7 +324,53 @@ async function flush() {
   } finally {
     C.flushing = false; C.H.onStatus?.();
     if (retry) { C.backoff = Math.min(60e3, (C.backoff || 2e3) * 2); schedule(C.backoff); }
+    else if (wait) schedule(1500);   // chỉ đang đợi nhận xong dữ liệu từ máy chủ – thử lại sau 1,5 giây, không tăng dần
+    else if (C.again) schedule(50);
   }
+}
+/** xóa mục khỏi hộp thư đi nếu không bị sửa thêm trong lúc gửi */
+async function done(it) { const now = await C.raw.get('outbox', it.k); if (now && now.ts === it.ts) await C.raw.del('outbox', it.k); }
+/** v2.9: gửi các điểm theo lô. Lỗi một lô (VD có điểm không đủ quyền) → gửi lại từng điểm để xử lý riêng. Trả về true nếu mất mạng. */
+async function pushMarkers(list, ok, fail, one) {
+  const me = C.user, byPid = new Map();
+  for (const it of list) { if (!byPid.has(it.pid)) byPid.set(it.pid, []); byPid.get(it.pid).push(it); }
+  for (const [pid, its] of byPid) {
+    const fresh = [], plain = [];
+    for (const it of its) {
+      if (it.del) { plain.push({ it, data: { deleted: true, deletedBy: me.email, updated: Date.now(), by: it.info?.by || '', drawingId: it.info?.drawingId || '' } }); continue; }
+      const rec = await C.raw.get('markers', it.id); if (!rec) { await ok(it); continue; }
+      if (!rec.by) { rec.by = me.email; rec.byName = me.name; }
+      const data = toRemote('markers', rec); data.eby = me.email;
+      (rec.n == null ? fresh : plain).push({ it, rec, data });
+    }
+    for (let i = 0; i < plain.length; i += BATCH_N) {
+      const part = plain.slice(i, i + BATCH_N);
+      try {
+        await withTimeout(C.A.batch(pid, part.map(x => ({ coll: 'markers', id: x.it.id, data: x.data }))), 60e3, 'markers');
+        for (const x of part) { if (x.rec) await patchLocal('markers', x.it.id, { by: x.rec.by, byName: x.rec.byName, _sh: hash(x.data) }); await ok(x.it); }
+      } catch (e) {
+        if (isNet(e)) { await fail(part[0].it, e); return true; }
+        for (const x of part) if (await one(x.it)) return true; // từng điểm một: điểm lỗi quyền được lấy lại bản máy chủ, điểm khác vẫn gửi
+      }
+    }
+    for (let i = 0; i < fresh.length; i += NUM_N) {
+      const part = fresh.slice(i, i + NUM_N);
+      try {
+        const ns = await withTimeout(C.A.numberMarkers(pid, part.map(x => ({ id: x.it.id, data: x.data }))), 60e3, 'number');
+        const recs = [];
+        for (const x of part) {
+          const n = ns[x.it.id];
+          await patchLocal('markers', x.it.id, { n, by: x.rec.by, byName: x.rec.byName, _sh: hash({ ...x.data, n }) });
+          await ok(x.it); const r = await C.raw.get('markers', x.it.id); if (r) recs.push(r);
+        }
+        if (recs.length) C.H.onRemote?.(pid, 'markers', recs, [], true);
+      } catch (e) {
+        if (isNet(e)) { await fail(part[0].it, e); return true; }
+        for (const x of part) if (await one(x.it)) return true;
+      }
+    }
+  }
+  return false;
 }
 async function pushOne(it) {
   const { store, id, pid } = it, me = C.user;
@@ -380,29 +454,48 @@ async function revert(it) {
 }
 
 /* ---------- downloading files (drawings, photos) ---------- */
+/* v2.9: tải theo thứ tự ưu tiên – ảnh nhỏ (thumbnail) của bản vẽ và ảnh trước để màn hình hiện ngay, rồi PDF bản vẽ, rồi ảnh đầy đủ,
+   cuối cùng ảnh gốc (chỉ có ở ảnh đã vẽ/sửa). Khi anh mở một bản vẽ / ảnh cần ngay (tải "tiền cảnh"), việc tải nền tạm dừng nhường mạng. */
 async function fetchNeeds() {
-  if (C.dlBusy || !C.user || !navigator.onLine) return;
+  if (!C.user || !navigator.onLine) return;
+  if (C.dlBusy) { C.dlAgain = true; return; }
   C.dlBusy = true;
   try {
-    for (let pass = 0; pass < 3; pass++) {
-      const jobs = [];
-      for (const pid of C.pids) {
-        for (const d of await C.raw.byIdx('drawings', 'projectId', pid)) {
-          if (!d._up) continue;
-          if (pass === 0 && !d.thumb) jobs.push(() => dlDrawingThumb(pid, d.id));
-          if (pass === 1 && !(await C.raw.get('pdfs', d.id))) jobs.push(() => fetchPdf(d.id, pid).catch(() => {}));
+    do {
+      C.dlAgain = false;
+      for (let pass = 0; pass < 4; pass++) {
+        const jobs = [];
+        for (const pid of C.pids) {
+          if (pass === 0 || pass === 1) for (const d of await C.raw.byIdx('drawings', 'projectId', pid)) {
+            if (!d._up) continue;
+            if (pass === 0 && !d.thumb) jobs.push(() => dlDrawingThumb(pid, d.id));
+            if (pass === 1 && !(await C.raw.get('pdfs', d.id))) jobs.push(() => fetchPdf(d.id, pid).catch(() => {}));
+          }
+          if (pass !== 1) for (const ph of await C.raw.byIdx('photos', 'projectId', pid)) {
+            if (!ph._up || ph._up !== ph.rev) continue;
+            if (pass === 0 && ph._have !== ph.rev && ph._th !== ph.rev) jobs.push(() => dlPhoto(pid, ph.id, ph.rev, false));
+            if (pass === 2 && ph._have !== ph.rev) jobs.push(() => dlPhoto(pid, ph.id, ph.rev, true));
+            if (pass === 3 && ph._origPath && !ph.orig) jobs.push(() => dlOrig(pid, ph.id));
+          }
         }
-        for (const ph of await C.raw.byIdx('photos', 'projectId', pid)) {
-          if (!ph._up || ph._up !== ph.rev) continue;
-          if (pass === 0 && ph._have !== ph.rev) jobs.push(() => dlPhoto(pid, ph.id, ph.rev, true));
-          if (pass === 2 && ph._origPath && !ph.orig) jobs.push(() => dlOrig(pid, ph.id));
-        }
+        await pool(jobs, 4, true);
       }
-      await pool(jobs, 3);
-    }
+    } while (C.dlAgain && navigator.onLine);
   } finally { C.dlBusy = false; }
 }
-async function pool(jobs, n) { let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < jobs.length && navigator.onLine) { const j = jobs[i++]; try { await j(); } catch (e) { console.warn('dl', e); } } })); }
+/** bg = việc tải nền: nhường khi đang có tải tiền cảnh (C.fg > 0) */
+async function pool(jobs, n, bg) {
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => {
+    while (i < jobs.length && navigator.onLine) {
+      if (bg) while (C.fg > 0 && navigator.onLine) await sleep(150);
+      const j = jobs[i++]; try { await j(); } catch (e) { console.warn('dl', e); }
+    }
+  }));
+}
+/** tải tiền cảnh: anh đang chờ trên màn hình */
+async function fg(fn) { C.fg++; try { return await fn(); } finally { C.fg--; } }
+const fgPdf = (id, pid) => fg(() => fetchPdf(id, pid));
 async function dlDrawingThumb(pid, id) {
   const b = await C.A.fetch(P.dthumb(pid, id)).catch(() => null); if (!b) return;
   const r = await C.raw.get('drawings', id); if (!r) return;
@@ -424,11 +517,12 @@ async function fetchPdf(id, pid) {
   pdfWait.set(id, p); return p;
 }
 async function dlPhoto(pid, id, rev, full) {
-  const th = await C.A.fetch(P.pthumb(pid, id, rev)).catch(() => null);
+  const cur = await C.raw.get('photos', id);
+  const th = full && cur?._th === rev && cur.thumb ? null : await C.A.fetch(P.pthumb(pid, id, rev)).catch(() => null); // v2.9: không tải lại ảnh nhỏ đã có
   const big = full ? await C.A.fetch(P.photo(pid, id, rev)).catch(() => null) : null;
   if (!th && !big) return false;
   const r = await C.raw.get('photos', id); if (!r || r.rev !== rev) return false;
-  if (th) r.thumb = th;
+  if (th) { r.thumb = th; r._th = rev; }
   if (big) { r.blob = big; r._have = rev; }
   await C.raw.put('photos', r); C.H.onRemote?.(pid, 'photos', [r], []);
   return !!big;
@@ -449,7 +543,7 @@ async function ensurePhotos(pid, ids) {
     if (!navigator.onLine || !C.user) { miss++; continue; }
     jobs.push(async () => { if (!(await dlPhoto(pid, id, r.rev, true))) miss++; });
   }
-  await pool(jobs, 4);
+  if (jobs.length) await fg(() => pool(jobs, 4));
   return miss;
 }
 
@@ -643,6 +737,14 @@ async function firebaseAdapter(cfg) {
       tx.update(pref(pid), { cnt });
       tx.set(dref(pid, 'markers', mid), { ...data, n, sv: F.serverTimestamp() });
       return n;
+    })),
+    /** v2.9: cấp số cho nhiều điểm mới trong MỘT giao dịch (trước đây mỗi điểm một giao dịch) → { id: n } */
+    numberMarkers: wrap((pid, list) => F.runTransaction(db, async tx => {
+      const s = await tx.get(pref(pid)); const cnt = { ...(s.data()?.cnt || {}) }, out = {};
+      for (const { id, data } of list) { const n = (cnt[data.cat] || 0) + 1; cnt[data.cat] = n; out[id] = n; }
+      tx.update(pref(pid), { cnt });
+      for (const { id, data } of list) tx.set(dref(pid, 'markers', id), { ...data, n: out[id], sv: F.serverTimestamp() });
+      return out;
     })),
     batch: wrap(async (pid, ops) => {
       for (let i = 0; i < ops.length; i += 400) {

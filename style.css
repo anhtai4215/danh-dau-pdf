@@ -567,3 +567,77 @@ button.cat-stat:active{background:#f1f5f9}
 .hint.quick small{display:block;font-size:12px;color:#cbd5e1}
 .hint.quick button{flex:none}
 .snack{width:max-content}
+/* ---------- v2.9: Bảng quản lý ghi chú (toàn dự án) ---------- */
+#pjMgr{margin-left:auto}
+.mg-tools{padding-bottom:4px}
+.mg-trow{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.mg-trow .search{flex:1 1 260px;min-width:0}
+.mg-trow .lp-sortrow{margin-top:0;flex:0 1 300px}
+.mg-sumrow{display:flex;align-items:center;gap:12px;padding-top:6px}
+.mg-sumrow .lp-sum{padding:0;flex:1;min-width:0}
+.mg-allck{display:flex;align-items:center;gap:6px;font-size:13px;color:#475569;flex:none;cursor:pointer}
+.mg-allck input,.mg-ck input{width:20px;height:20px;accent-color:var(--pri);margin:0;cursor:pointer}
+.mg-wrap{flex:1;overflow:auto;-webkit-overflow-scrolling:touch}
+.mg-head{display:none}
+.mg-list{padding:8px calc(10px + var(--sar)) calc(90px + var(--sab)) calc(10px + var(--sal))}
+.mg-grp{font-size:12.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:12px 4px 6px}
+.mg-row{display:grid;grid-template-columns:28px 1fr 1fr auto;gap:8px 10px;align-items:start;background:#fff;border-radius:14px;padding:10px;margin-bottom:8px;
+  box-shadow:0 1px 2px rgba(15,23,42,.06);border-left:5px solid var(--c,#94a3b8);
+  grid-template-areas:"ck code code go" "txt txt txt txt" "loc loc ph ph" "st st st st" "own own due due"}
+.mg-row.picked{background:#eff6ff;box-shadow:0 0 0 2px #93c5fd inset}
+.mg-row.saved{animation:mgSaved .9s ease}
+@keyframes mgSaved{0%{background:#dcfce7}100%{background:#fff}}
+.mg-ck{grid-area:ck;display:flex;align-items:center;justify-content:center;padding-top:4px;cursor:pointer}
+.mg-code{grid-area:code;display:flex;align-items:center;gap:8px;min-width:0}
+.mg-code .code{font-weight:800;font-size:13px;color:#fff;border-radius:7px;padding:3px 7px;white-space:nowrap}
+.mg-code small{color:var(--muted);font-size:12px;line-height:1.25;min-width:0}
+.mg-go{grid-area:go;height:34px;padding:0 12px;font-size:13.5px;white-space:nowrap}
+.mg-txt{grid-area:txt;min-width:0}
+.mg-txt b{font-size:15px;font-weight:650;display:block}
+.mg-txt b.empty-t{color:var(--muted);font-style:italic;font-weight:500}
+.mg-txt p{margin:2px 0 0;color:#475569;font-size:13.5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line}
+.mg-txt small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.mg-loc{grid-area:loc;display:flex;flex-direction:column;gap:3px;text-align:left;min-width:0}
+.mg-crop{position:relative;width:100%;aspect-ratio:4/3;border-radius:9px;overflow:hidden;background:#eef2f7;border:1px solid #e2e8f0}
+.mg-crop img,.mg-crop svg{position:absolute;inset:0;width:100%;height:100%}
+.mg-crop .mg-wait{position:absolute;inset:0;display:grid;place-items:center;color:#94a3b8;font-size:11.5px;text-align:center;padding:6px}
+.mg-loc small{color:#475569;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-ph{grid-area:ph;display:grid;grid-template-columns:repeat(2,1fr);gap:4px;align-content:start}
+.mg-ph button{aspect-ratio:1;border-radius:8px;background:#e2e8f0 center/cover no-repeat;position:relative;overflow:hidden}
+.mg-ph button b{position:absolute;inset:0;display:grid;place-items:center;background:rgba(15,23,42,.55);color:#fff;font-size:14px}
+.mg-ph .mg-addph{background:#f1f5f9;border:1.5px dashed #94a3b8;color:#475569;display:grid;place-items:center}
+.mg-ph .mg-addph svg{width:22px;height:22px}
+.mg-ph .mg-noph{grid-column:1/-1;color:#94a3b8;font-size:12px;padding:4px 0}
+.mg-st{grid-area:st;min-width:0}
+.mg-row select,.mg-row input[type=text],.mg-row input[type=date]{width:100%;height:38px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;padding:0 8px;font-size:14px;color:#0f172a;min-width:0}
+.mg-st select{border-left:6px solid var(--c,#94a3b8);font-weight:650}
+.mg-row :disabled{background:#f8fafc;color:#64748b;opacity:1}
+.mg-own{grid-area:own;min-width:0}.mg-due{grid-area:due;min-width:0}
+.mg-own span,.mg-due span{display:block;font-size:11.5px;color:var(--muted);margin-bottom:2px}
+.mg-due input.over{border-color:var(--danger);color:var(--danger);font-weight:700}
+.mg-prog{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.mg-prog .pill{font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:10px;color:#fff}
+.mg-prog small{color:#475569;flex:1;min-width:0}
+.mg-prog .btn{height:34px;padding:0 10px;font-size:13px}
+.mg-more{display:block;margin:6px auto 0;color:var(--muted);font-size:13px;padding:10px}
+.mg-bulk{position:fixed;left:0;right:0;bottom:0;z-index:31;background:#0f172a;color:#fff;padding:10px calc(12px + var(--sar)) calc(10px + var(--sab)) calc(12px + var(--sal));
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;box-shadow:0 -4px 16px rgba(15,23,42,.25)}
+.mg-bulk b{font-size:14px;flex:none}
+.mg-bbtns{display:flex;gap:8px;flex-wrap:wrap;flex:1;justify-content:flex-end}
+.mg-bulk .btn{height:38px;padding:0 12px;font-size:14px;background:#1e293b;color:#fff;border:1px solid #334155}
+.mg-bulk .link-btn{color:#93c5fd}
+.modal-body .mg-f{display:block;margin:6px 0 4px}
+.modal-body .mg-f span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+.modal-body .mg-f input,.modal-body .mg-f select{width:100%;height:42px;border:1px solid #cbd5e1;border-radius:10px;padding:0 10px;font-size:15px;background:#fff}
+.modal-body .mg-note{font-size:12.5px;color:var(--muted);margin:6px 0 0}
+/* laptop: dạng bảng */
+@media (min-width:1100px){
+  .mg-head{display:grid;position:sticky;top:0;z-index:2;background:#f8fafc;border-bottom:1px solid var(--line);font-size:12px;font-weight:700;color:#475569;
+    text-transform:uppercase;letter-spacing:.3px;padding:8px calc(10px + var(--sar)) 8px calc(15px + var(--sal))}
+  .mg-head,.mg-row{grid-template-columns:28px 96px 168px 132px minmax(200px,1fr) 170px 160px 140px 84px;grid-template-areas:"ck code loc ph txt st own due go";column-gap:12px}
+  .mg-list{padding-top:6px}
+  .mg-row{align-items:center;padding:8px 10px;margin-bottom:6px;border-radius:12px}
+  .mg-code{flex-direction:column;align-items:flex-start;gap:3px}
+  .mg-own span,.mg-due span{display:none}
+  .mg-ph{grid-template-columns:repeat(2,1fr)}
+}

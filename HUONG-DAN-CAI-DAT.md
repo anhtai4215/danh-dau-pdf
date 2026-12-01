@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.8.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.9.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -119,6 +119,19 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.9.0
+- **Bảng quản lý ghi chú** (màn hình dự án → nút **Bảng quản lý** cạnh *Bộ lọc*, hoặc menu ⋮ → *Bảng quản lý ghi chú*): mọi điểm của toàn dự án trên một bảng – điện thoại hiện dạng thẻ, laptop (màn hình rộng) hiện dạng bảng mỗi điểm một dòng.
+  - Mỗi dòng có **ô vị trí** cắt từ bản vẽ quanh điểm (có ký hiệu, vùng, mũi tên), **ảnh** của điểm, tiêu đề + ghi chú, **trạng thái**, **phụ trách**, **hạn xử lý** và nút **Chi tiết**.
+  - **Sửa nhanh ngay trên dòng**: chọn trạng thái, gõ phụ trách, chọn hạn (quá hạn tô đỏ); điểm Hiện trạng theo công tác có nút **Xong bước này**; nút 📷 để **chụp / chọn ảnh** thêm vào điểm; chạm ảnh để xem lớn.
+  - **Chọn nhiều dòng** (ô vuông đầu dòng hoặc *Chọn tất cả*) → đổi **Trạng thái… / Phụ trách… / Hạn xử lý…** một lần. Chọn nhiều loại khác nhau thì chọn theo mức (*Bước đầu / Đang xử lý / Đã xong*), app tự đổi sang trạng thái tương ứng của từng loại. Điểm không có quyền sửa và điểm Hiện trạng theo công tác (trạng thái tự tính) được bỏ qua và báo số lượng.
+  - **Tìm**, **sắp xếp**, **Bộ lọc** (dùng chung bộ lọc của màn hình dự án, có lọc theo bản vẽ).
+  - **Chi tiết** (hoặc chạm ô vị trí) → mở bản vẽ, phóng tới điểm và mở thẻ chi tiết; đóng bản vẽ là **quay lại bảng** đúng chỗ đang xem.
+  - Dự án nhóm: thành viên chỉ sửa được điểm mình có quyền (Đóng góp: điểm của mình); ô vị trí tự tải bản vẽ từ máy chủ nếu máy chưa có.
+- **Đồng bộ nhanh hơn**: điểm gửi trước ảnh (máy khác thấy điểm mới sau ~1–2 giây), nhiều điểm gom chung một lần ghi và cấp số một lượt, 3 ảnh gửi cùng lúc; máy nhận tải ảnh nhỏ trước, rồi bản vẽ, ảnh lớn sau cùng; mở bản vẽ / xem ảnh thì việc tải nền tạm nhường mạng. Sửa 2 lỗi làm thay đổi bị "kẹt" đến lần sửa sau (thay đổi mới trong lúc đang gửi; ảnh về trong lúc đang tải dở). **Không cần dán lại rules.**
+
+## Bản 2.8.1 – sửa lỗi
+- **Xuất Excel bị hỏng** (Excel báo *We found a problem with some content…* rồi *cannot be opened or repaired*) khi dự án có điểm Hiện trạng theo công tác thi công: đã sửa. Không cần dán lại `firestore.rules`.
 
 ## Có gì mới trong bản 2.8.0 – Hạng mục thi công (loại Hiện trạng)
 - **Khai báo công tác** (chỉ **Quản lý dự án**; dự án cá nhân: chủ máy): menu ⋮ của dự án → **Công tác thi công**. Mỗi công tác là một chuỗi bước làm theo thứ tự, VD *Cửa nhôm kính*: Lắp khung → Vào kính → Bơm keo → Vệ sinh & lắp phụ kiện; *Trần thạch cao*: Dựng khung → Bắn tấm → … Đổi tên, thêm, đổi thứ tự bước bất cứ lúc nào. Công tác đã có điểm dùng thì không xóa được, chỉ **Ngừng dùng** (ẩn khi ghi nhận mới, dữ liệu cũ giữ nguyên).
