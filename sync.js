@@ -92,7 +92,7 @@ const C = {
   gone: new Set(), flushing: false, flushTimer: null, flushAt: 0, again: false, backoff: 0, lastErr: '', dlBusy: false, dlAgain: false, fg: 0, projUnsub: null, started: false, waiters: [],
 };
 export const Cloud = {
-  /** deps: { raw: {get, put, del, all, byIdx}, hooks: {onRemote, onProjects, onGone, onStatus, toast} } */
+  /** deps: { raw: {get, put, del, all, byIdx, delByIdx}, hooks: {onRemote, onChanges, onProjects, onGone, onStatus, toast} } */
   async init(deps) {
     C.raw = deps.raw; C.H = deps.hooks;
     let cfg = null;
@@ -197,6 +197,7 @@ async function removeLocal(pid) {
   C.gone.add(pid); stopWatch(pid); C.pids.delete(pid); C.roles.delete(pid);
   for (const o of await C.raw.all('outbox')) if (o.pid === pid) await C.raw.del('outbox', o.k);
   for (const c of COLLS) await C.raw.del('sync', pid + ':' + c);
+  try { await C.raw.delByIdx('notifs', 'pid', pid); } catch (e) { console.warn('notifs', e); } // v2.10: thông báo của dự án đã gỡ khỏi máy
   for (const d of await C.raw.byIdx('drawings', 'projectId', pid)) { await C.raw.del('pdfs', d.id); await C.raw.del('drawings', d.id); }
   for (const m of await C.raw.byIdx('markers', 'projectId', pid)) await C.raw.del('markers', m.id);
   for (const ph of await C.raw.byIdx('photos', 'projectId', pid)) await C.raw.del('photos', ph.id);
@@ -236,21 +237,24 @@ async function applyRemote(pid, coll, docs, fromServer) {
   if (!C.pids.has(pid)) return;
   const recs = [], dels = [];
   let maxSv = (await C.raw.get('sync', pid + ':' + coll))?.since || 0;
+  const first = !maxSv, evs = []; // v2.10: lần tải đầu của dự án trên máy này → không tạo thông báo
   const mine = docs.length > 3 ? new Set((await C.raw.all('outbox')).map(o => o.k)) : null; // v2.9: đọc hộp thư đi một lần cho cả loạt
   for (const { id, data } of docs) {
     maxSv = Math.max(maxSv, data.sv || 0);
     if (mine ? mine.has(coll + '/' + id) : await C.raw.get('outbox', coll + '/' + id)) continue; // our own unsent change wins; it is sent next
     const local = await C.raw.get(coll, id);
     if (data.deleted) {
-      if (local) { await C.raw.del(coll, id); if (coll === 'drawings') await C.raw.del('pdfs', id); dels.push(id); }
+      if (local) { await C.raw.del(coll, id); if (coll === 'drawings') await C.raw.del('pdfs', id); dels.push(id); if (coll === 'markers') evs.push({ old: local, cur: null, actor: data.deletedBy || '', at: data.updated || Date.now() }); }
       continue;
     }
     const rec = fromRemote(coll, pid, id, data, local);
     rec._sh = hash(toRemote(coll, rec));
     if (local && hash(toRemote(coll, local)) === rec._sh && (coll !== 'photos' || local.rev === rec.rev)) { if (local._sh !== rec._sh) { local._sh = rec._sh; await C.raw.put(coll, local); } continue; }
     await C.raw.put(coll, rec); recs.push(rec);
+    if (coll === 'markers') evs.push({ old: local || null, cur: rec, actor: data.eby || data.by || '', at: data.updated || Date.now() });
   }
   await C.raw.put('sync', { id: pid + ':' + coll, since: maxSv });
+  if (evs.length && !first) { try { await C.H.onChanges?.(pid, evs, true); } catch (e) { console.warn('notify', e); } }
   if (recs.length || dels.length) C.H.onRemote?.(pid, coll, recs, dels);
   if (fromServer) {
     const s = C.caught.get(pid); if (s) { s.add(coll); if (s.size === COLLS.length && !s.done) { s.done = true; onCaughtUp(pid); } }

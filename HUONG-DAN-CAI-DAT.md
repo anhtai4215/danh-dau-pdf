@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.9.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.10.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -119,6 +119,15 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.10.0 – Thông báo thay đổi (dự án nhóm)
+- **Nút chuông 🔔** ở màn hình chính (thông báo của mọi dự án nhóm anh/chị tham gia) và ở màn hình dự án (chỉ dự án đó). Số đỏ = số thông báo chưa đọc.
+- Báo **ngay** khi có người (kể cả chính mình) thêm điểm, đổi trạng thái, đổi phụ trách, đổi hạn, tick / bỏ tick bước thi công, thêm ảnh, sửa nội dung, xóa điểm.
+  Mỗi dòng ghi: mã điểm, tiêu đề, thay đổi (VD *Trạng thái: Mới ghi nhận → Đã gửi*), người sửa, giờ.
+- Chạm vào thông báo → mở bản vẽ tại điểm đó (thông báo được đánh dấu đã đọc). Menu ⋮ trong bảng thông báo: **Đánh dấu tất cả là đã đọc**, **Xuất Excel danh sách thông báo**, **Chọn dự án nhận thông báo…** (tắt theo từng dự án).
+- Gộp cho gọn: cùng một người sửa cùng một điểm nhiều lần trong 15 phút (chưa đọc) → một dòng; điểm mới bị sửa ngay trước khi mình xem → vẫn chỉ là *Điểm mới*; nhận một lúc hơn 50 điểm (VD khôi phục phiên bản) → một thông báo chung.
+- Lưu ý: thông báo do app trên từng máy tự tạo khi nhận dữ liệu (không cần máy chủ, **không đổi rules Firebase**). Khi đóng app, mở lại vẫn thấy thông báo, nhưng điểm bị đổi nhiều lần chỉ hiện từ lần mình xem gần nhất đến hiện tại. Đã đọc / chưa đọc tính riêng từng máy. Thông báo quá 30 ngày tự xóa. Lần đầu tải một dự án trên máy mới không tạo thông báo.
+- Không có thông báo đẩy khi app đóng (chỉ hiện trên nút chuông khi mở app). Dự án cá nhân (không làm việc nhóm) không có thông báo.
 
 ## Bản 2.9.1 – Bảng quản lý
 - Sửa **tiêu đề** và **ghi chú** ngay trên dòng của Bảng quản lý (bấm ra ngoài hoặc Enter ở ô tiêu đề là lưu).

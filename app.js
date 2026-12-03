@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.9.1';
+const APP_VERSION = '2.10.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -142,7 +142,7 @@ const rectPoly = (a, b) => { const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0]
 let _db;
 function idb() {
   if (!_db) _db = new Promise((res, rej) => {
-    const r = indexedDB.open('pdfmark', 4);
+    const r = indexedDB.open('pdfmark', 5);
     r.onupgradeneeded = e => {
       const d = r.result, tx = r.transaction, old = e.oldVersion;
       if (old < 1) {
@@ -159,6 +159,7 @@ function idb() {
       }
       if (old < 3) d.createObjectStore('reports', { keyPath: 'id' }).createIndex('projectId', 'projectId');
       if (old < 4) { d.createObjectStore('outbox', { keyPath: 'k' }); d.createObjectStore('sync', { keyPath: 'id' }); }
+      if (old < 5) d.createObjectStore('notifs', { keyPath: 'id' }).createIndex('pid', 'pid'); // v2.10: thông báo thay đổi
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -216,9 +217,15 @@ const DB = {
   ...RAW,
   put: async (s, v) => {
     if (SYNCED.has(s) && Cloud.isGone(s === 'projects' ? v.id : v.projectId)) return;
-    const r = await RAW.put(s, v); if (SYNCED.has(s)) Cloud.local(s, v, 'put'); return r;
+    const old = s === 'markers' && ntWatch(v.projectId) ? (await RAW.get(s, v.id)) || null : undefined; // v2.10: bản cũ để so sánh, tạo thông báo
+    const r = await RAW.put(s, v); if (SYNCED.has(s)) Cloud.local(s, v, 'put');
+    if (old !== undefined) ntLocal(v.projectId, old, v);
+    return r;
   },
-  del: async (s, k) => { const rec = SYNCED.has(s) && s !== 'projects' ? await RAW.get(s, k) : null; await RAW.del(s, k); if (rec) Cloud.local(s, rec, 'del'); },
+  del: async (s, k) => {
+    const rec = SYNCED.has(s) && s !== 'projects' ? await RAW.get(s, k) : null; await RAW.del(s, k); if (rec) Cloud.local(s, rec, 'del');
+    if (rec && s === 'markers' && ntWatch(rec.projectId)) ntLocal(rec.projectId, rec, null);
+  },
 };
 async function deleteDrawingData(did) {
   const ms = await DB.byIdx('markers', 'drawingId', did);
@@ -574,7 +581,7 @@ async function openProject(pid) {
   } catch (e) { console.error(e); modal({ title: t("Lỗi"), html: esc(e.message || e) }); }
   finally { unbusy(); }
 }
-function closeProject() { S.sel = null; S.project = null; S.drawings = []; S.markers = []; S.photos = new Map(); showScreen('home'); renderHome(); }
+function closeProject() { S.sel = null; S.project = null; S.drawings = []; S.markers = []; S.photos = new Map(); showScreen('home'); renderHome(); ntBadge(); }
 function renderProject() {
   const p = S.project; if (!p) return;
   $('#pjName').textContent = p.name; $('#pjCode').textContent = [p.code, p.loc].filter(Boolean).join(' · ');
@@ -586,6 +593,7 @@ function renderProject() {
   $('#pjEdit').onclick = () => openProjPanel(S.project);
   const team = Cloud.isCloud(p.id);
   $('#pjEdit').hidden = !Cloud.canManageDwg(p.id); $('#pjAddDwg').hidden = !Cloud.canManageDwg(p.id);
+  ntBadge();
   if (team) $('#pjInfo').insertAdjacentHTML('afterbegin', `<div class="r"><span>${esc(t("Làm việc nhóm"))}</span><b>${esc(t("{0} thành viên · quyền của bạn: {1}", [Object.keys(p.roles || {}).length || 1, t(ROLES[Cloud.role(p.id)])]))}</b></div>`);
   renderSync();
   const bk = team ? { due: false } : backupState(p, S.markers), bb = $('#pjBackup');
@@ -2790,7 +2798,7 @@ $('#rpGo').onclick = async () => {
   if (ok && Cloud.isCloud(p.id) && !p.reported) { p.reported = true; await DB.put('projects', p); }
   if (ok && cfg.no && cfg.no === RP.autoNo) { p.seq = (p.seq || 1) + 1; await DB.put('projects', p); RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
 };
-window.__pm = { S, DB };
+window.__pm = { S, DB, ntQueue }; // ntQueue: v2.10, cho test
 
 /** Team project: fetch drawings/photos not on this phone yet, warn about marks still waiting for a number. */
 async function teamReady(ms, dwgs) {
@@ -3179,6 +3187,257 @@ async function buildReport0(cfg, AL) {
   }
 }
 
+/* ======================= v2.10: THÔNG BÁO THAY ĐỔI (dự án nhóm) =======================
+   Mỗi khi một điểm của dự án nhóm được tạo / sửa / xóa – trên máy này (DB.put / DB.del) hoặc từ máy khác (sync.js → applyRemote) –
+   app so sánh bản cũ với bản mới rồi ghi một thông báo vào kho "notifs" trong máy. Không cần máy chủ, rules Firestore giữ nguyên.
+   - Lần đầu tải một dự án trên máy này: không báo (sync.js không gọi). Thay đổi do chính mình làm: vẫn báo.
+   - Điểm có thông báo "Điểm mới" chưa đọc: các lần sửa sau gộp vào dòng đó (chỉ hiện là điểm mới).
+   - Cùng người sửa cùng điểm, chưa đọc, cách nhau dưới 15 phút: gộp thành một dòng (VD gõ tiêu đề, đổi phụ trách nhiều lần).
+   - Một lần nhận quá NT_BULK điểm từ máy chủ (VD khôi phục phiên bản): gộp thành một thông báo.
+   - Mỗi máy tự đánh dấu đã đọc; tắt thông báo theo từng dự án (lưu trong máy); thông báo quá 30 ngày tự xóa. */
+const NT = { proj: '', unread: false, limit: 200, items: [], q: Promise.resolve(), badgeT: null };
+const NT_KEEP = 30 * DAY, NT_MERGE = 15 * 60e3, NT_BULK = 50;
+const NT_ORDER = ['status', 'owner', 'due', 'step', 'photo', 'edit'];
+const NT_SKIP = new Set(['id', 'projectId', 'updated', 'eby', 'sv', 'by', 'byName', 'n', 'created', 'photoIds', 'steps', 'status', 'owner', 'due', 'deleted', 'deletedBy']);
+const ntMuted = () => { try { return new Set(JSON.parse(localStorage.getItem('pm.ntMute') || '[]')); } catch { return new Set(); } };
+const ntSetMuted = s => { try { localStorage.setItem('pm.ntMute', JSON.stringify([...s])); } catch {} };
+/** dự án này có được ghi thông báo không: dự án nhóm và chưa bị tắt */
+const ntWatch = pid => !!pid && Cloud.enabled && Cloud.isCloud(pid) && !ntMuted().has(pid);
+const ntStable = v => v === null || typeof v !== 'object' ? JSON.stringify(v ?? null) : Array.isArray(v) ? '[' + v.map(ntStable).join(',') + ']'
+  : '{' + Object.keys(v).filter(k => v[k] !== undefined && v[k] !== '').sort().map(k => JSON.stringify(k) + ':' + ntStable(v[k])).join(',') + '}';
+const ntClone = m => m ? JSON.parse(JSON.stringify(m)) : null;
+/** tên bước thi công theo id (lấy từ danh sách công tác của dự án) */
+const ntStepName = (p, m, id) => worksOf(p).find(w => w.id === m.work)?.steps.find(s => s.id === id)?.name || worksOf(p).flatMap(w => w.steps).find(s => s.id === id)?.name || id;
+/** so sánh bản cũ a với bản mới b → danh sách thay đổi */
+function ntDiff(a, b, p) {
+  const ch = [];
+  for (const f of ['status', 'owner', 'due']) if ((a[f] || '') !== (b[f] || '')) ch.push({ f, a: a[f] || '', b: b[f] || '' });
+  const sa = a.steps || {}, sb = b.steps || {};
+  const add = Object.keys(sb).filter(k => !sa[k]), rm = Object.keys(sa).filter(k => !sb[k]);
+  if (add.length || rm.length) { const nm = {}; [...add, ...rm].forEach(k => { nm[k] = ntStepName(p, b.work ? b : a, k); }); ch.push({ f: 'step', add, rm, nm }); }
+  const pa = new Set(a.photoIds || []), pb = new Set(b.photoIds || []);
+  const nAdd = (b.photoIds || []).filter(x => !pa.has(x)).length, nRm = (a.photoIds || []).filter(x => !pb.has(x)).length;
+  if (nAdd) ch.push({ f: 'photo', n: nAdd });
+  let edit = nRm > 0;
+  if (!edit) for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (k[0] === '_' || NT_SKIP.has(k)) continue;
+    if (ntStable(a[k]) !== ntStable(b[k])) { edit = true; break; }
+  }
+  if (edit) ch.push({ f: 'edit' });
+  return ch;
+}
+/** gộp thay đổi mới (y) vào thông báo đang có (x) */
+function ntMerge(xs, ys) {
+  const out = xs.map(c => ({ ...c, add: c.add && [...c.add], rm: c.rm && [...c.rm], nm: c.nm && { ...c.nm } }));
+  for (const y of ys) {
+    const x = out.find(c => c.f === y.f);
+    if (!x) { out.push({ ...y }); continue; }
+    if (['status', 'owner', 'due'].includes(y.f)) x.b = y.b;
+    else if (y.f === 'step') {
+      for (const k of y.add) { const i = x.rm.indexOf(k); if (i >= 0) x.rm.splice(i, 1); else if (!x.add.includes(k)) x.add.push(k); }
+      for (const k of y.rm) { const i = x.add.indexOf(k); if (i >= 0) x.add.splice(i, 1); else if (!x.rm.includes(k)) x.rm.push(k); }
+      Object.assign(x.nm, y.nm);
+    } else if (y.f === 'photo') x.n += y.n;
+  }
+  return out.filter(c => !(['status', 'owner', 'due'].includes(c.f) && c.a === c.b) && !(c.f === 'step' && !c.add.length && !c.rm.length))
+    .sort((a, b) => NT_ORDER.indexOf(a.f) - NT_ORDER.indexOf(b.f));
+}
+const ntSnap = m => ({ code: markCode(m), cat: m.cat, title: m.title || '', did: m.drawingId || '', page: m.page || 1 });
+const ntNames = new Map(); // email → tên hiển thị (lấy từ người tạo điểm, tài khoản đang đăng nhập)
+/** ghi một loạt thay đổi của dự án pid vào kho thông báo. evs: [{ old, cur, actor, at }] (cur = null: điểm bị xóa) */
+async function ntProcess(pid, evs, remote) {
+  if (!ntWatch(pid) || !evs.length) return;
+  const p = await RAW.get('projects', pid); if (!p) return;
+  evs.forEach(e => { const m = e.cur || e.old; if (m?.by && m.byName) ntNames.set(m.by, m.byName); });
+  if (Cloud.user) ntNames.set(Cloud.user.email, Cloud.user.name);
+  const nameOf = em => ntNames.get(em) || '';
+  if (remote && evs.length > NT_BULK) { // VD khôi phục phiên bản: một thông báo chung
+    const cnt = {}; evs.forEach(e => { cnt[e.actor] = (cnt[e.actor] || 0) + 1; });
+    const actor = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || '';
+    await RAW.put('notifs', { id: uid(), pid, mid: '', kind: 'bulk', n: evs.length, at: Math.max(...evs.map(e => e.at || 0)) || Date.now(), actor, actorName: nameOf(actor), ch: [], read: false });
+    ntBadgeSoon(); return;
+  }
+  const all = (await RAW.byIdx('notifs', 'pid', pid)).filter(n => !n.read && n.mid);
+  const byMid = new Map(); all.forEach(n => { if (!byMid.has(n.mid)) byMid.set(n.mid, []); byMid.get(n.mid).push(n); });
+  const put = new Map(), del = new Set();
+  const keep = n => { put.set(n.id, n); del.delete(n.id); };
+  const drop = n => { del.add(n.id); put.delete(n.id); const l = byMid.get(n.mid); if (l) l.splice(l.indexOf(n), 1); };
+  const add = n => { keep(n); if (!byMid.has(n.mid)) byMid.set(n.mid, []); byMid.get(n.mid).push(n); };
+  for (const { old, cur, actor, at } of evs) {
+    const m = cur || old; if (!m?.id) continue;
+    const list = byMid.get(m.id) || [], newN = list.find(n => n.kind === 'new');
+    const base = { pid, mid: m.id, actor: actor || '', actorName: nameOf(actor), read: false };
+    if (!cur) { // điểm bị xóa: bỏ các thông báo chưa đọc của điểm, ghi một dòng "Đã xóa điểm"
+      [...list].forEach(drop);
+      add({ id: uid(), ...base, kind: 'del', at, ...ntSnap(old), ch: [] });
+      continue;
+    }
+    if (newN) { Object.assign(newN, ntSnap(cur)); keep(newN); continue; } // vừa tạo, người nhận chưa xem → vẫn chỉ là "Điểm mới"
+    if (!old) { add({ id: uid(), ...base, kind: 'new', at, ...ntSnap(cur), ch: [] }); continue; }
+    const ch = ntDiff(old, cur, p); if (!ch.length) continue;
+    const last = list.filter(n => n.kind === 'upd' && n.actor === (actor || '') && Math.abs(at - n.at) < NT_MERGE).sort((a, b) => b.at - a.at)[0];
+    if (last) {
+      last.ch = ntMerge(last.ch, ch); Object.assign(last, ntSnap(cur), { at: Math.max(last.at, at) });
+      if (last.ch.length) keep(last); else drop(last);
+    } else add({ id: uid(), ...base, kind: 'upd', at, ...ntSnap(cur), ch: ntMerge([], ch) });
+  }
+  for (const id of del) await RAW.del('notifs', id);
+  for (const n of put.values()) await RAW.put('notifs', n);
+  if (put.size || del.size) ntBadgeSoon();
+}
+/** hàng đợi: xử lý lần lượt để không ghi đè lẫn nhau */
+function ntQueue(pid, evs, remote) {
+  NT.q = NT.q.then(() => ntProcess(pid, evs, remote)).catch(e => console.warn('notif', e));
+  return NT.q;
+}
+/** thay đổi trên máy này (gọi từ DB.put / DB.del) */
+function ntLocal(pid, old, cur) {
+  ntQueue(pid, [{ old: ntClone(old), cur: ntClone(cur), actor: Cloud.user?.email || '', at: Date.now() }], false);
+}
+async function ntPurge() {
+  const lim = Date.now() - NT_KEEP;
+  for (const n of await RAW.all('notifs')) if ((n.at || 0) < lim) await RAW.del('notifs', n.id);
+}
+function ntBadgeSoon() { clearTimeout(NT.badgeT); NT.badgeT = setTimeout(() => { ntBadge(); if (!$('#ntPanel').hidden) renderNotifs(); }, 120); }
+async function ntBadge() {
+  const on = Cloud.enabled && !!Cloud.user;
+  $('#btnNotif').hidden = !on;
+  $('#pjNotif').hidden = !(on && S.project && Cloud.isCloud(S.project.id));
+  if (!on) return;
+  const un = (await RAW.all('notifs')).filter(n => !n.read);
+  const show = (el, k) => { el.hidden = !k; el.textContent = k > 99 ? '99+' : String(k); };
+  show($('#ntBadgeH'), un.length);
+  show($('#ntBadgeP'), S.project ? un.filter(n => n.pid === S.project.id).length : 0);
+}
+const ntWho = em => !em ? '' : em === Cloud.user?.email ? t("Bạn") : (ntNames.get(em) || em.split('@')[0]);
+const ntStLabel = s => s ? t(ST[s]?.label || s) : t("(trống)");
+/** các dòng mô tả thay đổi của một thông báo */
+function ntLines(n) {
+  if (n.kind === 'new') return [t("Điểm mới")];
+  if (n.kind === 'del') return [t("Đã xóa điểm")];
+  if (n.kind === 'bulk') return [t("{0} điểm được cập nhật cùng lúc", [n.n])];
+  return (n.ch || []).map(c => {
+    if (c.f === 'status') return t("Trạng thái: {0} → {1}", [ntStLabel(c.a), ntStLabel(c.b)]);
+    if (c.f === 'owner') return t("Phụ trách: {0} → {1}", [c.a || t("(trống)"), c.b || t("(trống)")]);
+    if (c.f === 'due') return t("Hạn xử lý: {0} → {1}", [c.a ? fmtISO(c.a) : t("(trống)"), c.b ? fmtISO(c.b) : t("(trống)")]);
+    if (c.f === 'step') return [c.add.length ? t("Tick bước: {0}", [c.add.map(k => c.nm[k] || k).join(', ')]) : '', c.rm.length ? t("Bỏ tick bước: {0}", [c.rm.map(k => c.nm[k] || k).join(', ')]) : ''].filter(Boolean).join(' · ');
+    if (c.f === 'photo') return t("Thêm {0} ảnh", [c.n]);
+    return t("Sửa nội dung");
+  });
+}
+const ntDayLabel = ms => { const d = new Date(ms), a = new Date(); a.setHours(0, 0, 0, 0); const diff = Math.round((a - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / DAY);
+  return diff === 0 ? t("Hôm nay") : diff === 1 ? t("Hôm qua") : fmtDate(ms).slice(0, 10); };
+async function openNotifs() {
+  const projs = (await RAW.all('projects')).filter(p => p.cloud).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  NT.proj = S.project && Cloud.isCloud(S.project.id) && $('#project').classList.contains('active') ? S.project.id : '';
+  NT.limit = 200;
+  const sel = $('#ntProj'), muted = ntMuted();
+  sel.innerHTML = `<option value="">${esc(t("Tất cả dự án"))}</option>` + projs.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}${muted.has(p.id) ? ' ' + esc(t("(đã tắt thông báo)")) : ''}</option>`).join('');
+  sel.value = NT.proj; $('#ntUnread').checked = NT.unread;
+  $('#ntPanel').hidden = false;
+  pushLayer('notif', () => { $('#ntPanel').hidden = true; ntBadge(); });
+  await ntPurge(); await renderNotifs();
+}
+async function renderNotifs() {
+  const projs = new Map((await RAW.all('projects')).map(p => [p.id, p]));
+  let items = (await RAW.all('notifs')).filter(n => projs.has(n.pid));
+  if (NT.proj) items = items.filter(n => n.pid === NT.proj);
+  if (NT.unread) items = items.filter(n => !n.read);
+  items.sort((a, b) => b.at - a.at);
+  NT.items = items;
+  $('#ntSub').textContent = NT.proj ? projs.get(NT.proj)?.name || '' : t("Tất cả dự án");
+  const box = $('#ntList');
+  if (!items.length) {
+    box.innerHTML = `<div class="empty"><svg class="empty-ic"><use href="#i-bell"/></svg><p>${esc(NT.unread ? t("Không có thông báo chưa đọc.") : t("Chưa có thông báo nào."))}</p><p>${esc(t("Mỗi khi có người thêm, sửa hoặc xóa điểm trong dự án nhóm, thông báo sẽ hiện ở đây."))}</p></div>`;
+    return;
+  }
+  const shown = items.slice(0, NT.limit);
+  const curs = await Promise.all(shown.map(n => n.mid && n.kind !== 'del' ? RAW.get('markers', n.mid) : null));
+  let html = '', day = '';
+  shown.forEach((n, i) => {
+    const d = ntDayLabel(n.at); if (d !== day) { day = d; html += `<div class="nt-day">${esc(d)}</div>`; }
+    const m = curs[i], code = m ? markCode(m) : n.code || '', title = m ? m.title || '' : n.title || '';
+    const ic = { new: '+', upd: '✎', del: '×', bulk: '≡' }[n.kind] || '•';
+    const who = ntWho(n.actor), pj = projs.get(n.pid)?.name || '';
+    html += `<button class="nt-item${n.read ? '' : ' unread'}" data-id="${esc(n.id)}"><span class="nt-ic k-${n.kind}">${ic}</span><div class="nt-body">` +
+      (n.kind === 'bulk' ? `<div class="nt-l1"><span class="nt-t">${esc(pj)}</span></div>` :
+        `<div class="nt-l1"><b>${esc(code)}</b><span class="nt-t${title ? '' : ' empty-t'}">${esc(title || t("(chưa có tiêu đề)"))}</span></div>`) +
+      `<ul class="nt-ch">${ntLines(n).map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
+      `<div class="nt-meta">${esc([NT.proj || n.kind === 'bulk' ? '' : pj, who, fmtDate(n.at).slice(11)].filter(Boolean).join(' · '))}</div></div></button>`;
+  });
+  if (items.length > shown.length) html += `<button class="btn nt-more" id="ntMore">${esc(t("Xem thêm ({0})", [items.length - shown.length]))}</button>`;
+  box.innerHTML = html;
+  box.querySelectorAll('.nt-item').forEach(b => b.onclick = () => ntOpen(NT.items.find(n => n.id === b.dataset.id)));
+  $('#ntMore') && ($('#ntMore').onclick = () => { NT.limit += 200; renderNotifs(); });
+}
+async function ntMarkRead(list) {
+  for (const n of list) if (!n.read) { n.read = true; await RAW.put('notifs', n); }
+  ntBadge();
+}
+/** chạm vào thông báo: đánh dấu đã đọc, mở dự án → bản vẽ tại điểm */
+async function ntOpen(n) {
+  if (!n) return;
+  await ntMarkRead([n]);
+  if (n.kind === 'del') { toast(t("Điểm này đã bị xóa")); renderNotifs(); return; }
+  if (!await RAW.get('projects', n.pid)) { toast(t("Dự án không còn trên máy này")); renderNotifs(); return; }
+  const m = n.mid ? await RAW.get('markers', n.mid) : null;
+  if (n.mid && !m) { toast(t("Điểm này đã bị xóa")); renderNotifs(); return; }
+  closeLayer('notif'); await sleep(90);
+  if (S.project?.id !== n.pid) await openProject(n.pid);
+  if (!m || S.project?.id !== n.pid) return;
+  const mm = S.markers.find(x => x.id === n.mid); if (mm) await jumpFromProj(mm);
+}
+async function ntMuteDialog() {
+  const projs = (await RAW.all('projects')).filter(p => p.cloud).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  if (!projs.length) { toast(t("Chưa có dự án nhóm nào")); return; }
+  const muted = ntMuted();
+  const v = await modal({ title: t("Nhận thông báo của dự án"),
+    html: `<p class="hint-txt">${esc(t("Bỏ chọn dự án không muốn nhận thông báo (chỉ áp dụng trên máy này)."))}</p><div class="nt-mute">` +
+      projs.map(p => `<label><input type="checkbox" data-pid="${esc(p.id)}"${muted.has(p.id) ? '' : ' checked'}><span>${esc(p.name || p.id)}</span></label>`).join('') + '</div>',
+    buttons: [{ label: t("Hủy"), value: null }, { label: t("Lưu"), value: () => [...$('#mBody').querySelectorAll('input[data-pid]')].filter(i => !i.checked).map(i => i.dataset.pid), cls: 'primary' }] });
+  if (!v) return;
+  ntSetMuted(new Set(v)); toast(t("Đã lưu")); openNotifsRefreshSelect(); renderNotifs();
+}
+function openNotifsRefreshSelect() {
+  const muted = ntMuted();
+  [...$('#ntProj').options].forEach(o => { if (!o.value) return; o.textContent = o.textContent.replace(' ' + t("(đã tắt thông báo)"), '') + (muted.has(o.value) ? ' ' + t("(đã tắt thông báo)") : ''); });
+}
+/** Excel: danh sách thông báo đang hiện (theo dự án và "chỉ chưa đọc" đang chọn) */
+async function ntExport() {
+  const items = NT.items; if (!items.length) { toast(t("Không có thông báo nào để xuất")); return; }
+  busy(t("Đang tạo file Excel…"));
+  try {
+    const projs = new Map((await RAW.all('projects')).map(p => [p.id, p]));
+    const stColors = [...new Set(Object.keys(ST).map(k => ST[k].color))];
+    const head = [t("Thời gian"), t("Dự án"), t("Mã"), t("Loại"), t("Tiêu đề"), t("Thay đổi"), t("Người thay đổi"), t("Trạng thái hiện tại"), t("Phụ trách"), t("Hạn xử lý"), t("Đã đọc")];
+    const rows = [head.map(h => ({ v: h, s: 1 }))];
+    for (const n of items) {
+      const m = n.mid && n.kind !== 'del' ? await RAW.get('markers', n.mid) : null;
+      rows.push([{ v: fmtDate(n.at), s: 5 }, { v: projs.get(n.pid)?.name || '', s: 2 }, { v: m ? markCode(m) : n.code || '', s: 3 },
+        { v: n.cat && CATS[n.cat] ? t(CATS[n.cat].name) : '', s: 2 }, { v: m ? m.title || '' : n.title || '', s: 2 }, { v: ntLines(n).join('\n'), s: 2 },
+        { v: n.actor === Cloud.user?.email ? (Cloud.user?.name || n.actor) : (ntNames.get(n.actor) ? `${ntNames.get(n.actor)} (${n.actor})` : n.actor || ''), s: 2 },
+        m ? { v: t(stOf(m).label), s: 9 + stColors.indexOf(stOf(m).color) } : { v: n.kind === 'del' ? t("Đã xóa điểm") : '', s: 2 },
+        { v: m?.owner || '', s: 2 }, { v: m?.due ? xSerialISO(m.due) : '', s: 4 }, { v: n.read ? t("Đã đọc") : t("Chưa đọc"), s: 5 }]);
+    }
+    const sh = { name: t("Thông báo"), xml: xlsxSheet(rows, { widths: [17, 24, 9, 16, 32, 44, 26, 16, 18, 12, 10] }), filterRef: `$A$1:$${xCol(head.length - 1)}$${rows.length}` };
+    const blob = await buildXlsx([sh], stColors);
+    unbusy();
+    const pj = NT.proj ? projs.get(NT.proj) : null;
+    await deliverFile(blob, `${pj ? safeName(pj.code || pj.name) + '_' : ''}${getLang() === 'vi' ? 'thong-bao' : 'notifications'}_${todayISO()}.xlsx`, t("File Excel thông báo"));
+  } catch (e) { unbusy(); console.error(e); modal({ title: t("Lỗi"), html: esc(e.message || e) }); }
+}
+$('#btnNotif').onclick = () => openNotifs();
+$('#pjNotif').onclick = () => openNotifs();
+$('#ntClose').onclick = () => closeLayer('notif');
+$('#ntProj').onchange = () => { NT.proj = $('#ntProj').value; NT.limit = 200; renderNotifs(); };
+$('#ntUnread').onchange = () => { NT.unread = $('#ntUnread').checked; NT.limit = 200; renderNotifs(); };
+$('#ntMenu').onclick = () => menu([
+  { label: t("Đánh dấu tất cả là đã đọc"), icon: 'i-check', action: async () => { await ntMarkRead(NT.items); renderNotifs(); } },
+  { label: t("Xuất Excel danh sách thông báo"), icon: 'i-export', action: () => ntExport() },
+  { label: t("Chọn dự án nhận thông báo…"), icon: 'i-bell', action: () => ntMuteDialog() },
+]);
+ntPurge().catch(e => console.warn('ntPurge', e));
+
 /* ======================= CSV / BACKUP / RESTORE ======================= */
 /* ---- Real Excel workbook (.xlsx): header styling, colour-coded status, real dates, filter + frozen header ---- */
 const xEsc = v => String(v ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -3431,7 +3690,7 @@ function renderAcct() {
       : `<div class="acct-out"><svg><use href="#i-users"/></svg><p>${esc(t("Đăng nhập Google để làm việc nhóm: cùng đánh dấu trên một dự án, phân quyền thành viên, khôi phục phiên bản theo ngày."))}<br><button class="link-btn acct-help" id="acctHelp">${esc(t("Không đăng nhập được?"))}</button></p><button class="btn primary" id="acctIn">${esc(t("Đăng nhập"))}</button></div>`;
   $('#acctIn') && ($('#acctIn').onclick = doSignIn);
   $('#acctHelp') && ($('#acctHelp').onclick = openInBrowserHelp);
-  renderSync();
+  renderSync(); ntBadge();
 }
 let syncSeq = 0;
 async function renderSync() {
@@ -3719,6 +3978,6 @@ if ('launchQueue' in window) {
 }
 history.replaceState({ layer: 'home', n: 0 }, '');
 renderHome();
-Cloud.init({ raw: RAW, hooks: { onRemote, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem } }).then(on => { if (on) { renderAcct(); renderHome(); } });
+Cloud.init({ raw: RAW, hooks: { onRemote, onChanges: ntQueue, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem } }).then(on => { if (on) { renderAcct(); renderHome(); } ntBadge(); });
 renderInstallBox();
 setTimeout(() => (window.requestIdleCallback || (f => f()))(() => loadPdfLib().catch(() => {})), 4000);

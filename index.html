@@ -53,6 +53,7 @@
   <symbol id="k-tick" viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.5L20 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
   <symbol id="i-dup" viewBox="0 0 24 24"><rect x="3.5" y="7" width="11" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 4h11a1.5 1.5 0 011.5 1.5V17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 11v5M6.5 13.5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l1.6 2H4.4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 20.5a2.2 2.2 0 004 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="k-arrow" viewBox="0 0 24 24"><path d="M5 19L18 6M18 6h-7M18 6v7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -60,6 +61,7 @@
 <section id="home" class="screen active">
   <header class="topbar">
     <div class="brand"><img src="./icon-192.png" alt=""><div><h1>Đánh dấu PDF</h1><small>Ghi nhận hiện trường trên bản vẽ</small></div></div>
+    <button class="icon-btn badge-btn nt-btn" id="btnNotif" aria-label="Thông báo" hidden><svg><use href="#i-bell"/></svg><span id="ntBadgeH" hidden></span></button>
     <button class="lang-btn" id="btnLang" aria-label="Ngôn ngữ"><svg><use href="#i-globe"/></svg><span id="langCode"></span></button>
     <button class="icon-btn" id="btnHomeMenu" aria-label="Menu"><svg><use href="#i-more"/></svg></button>
   </header>
@@ -83,6 +85,7 @@
   <header class="topbar">
     <button class="icon-btn" id="pjBack" aria-label="Quay lại"><svg><use href="#i-back"/></svg></button>
     <div class="title-2"><b id="pjName">Dự án</b><small id="pjCode"></small></div>
+    <button class="icon-btn badge-btn nt-btn" id="pjNotif" aria-label="Thông báo" hidden><svg><use href="#i-bell"/></svg><span id="ntBadgeP" hidden></span></button>
     <button class="icon-btn" id="pjMenu" aria-label="Menu"><svg><use href="#i-more"/></svg></button>
   </header>
   <main class="home-main">
@@ -213,6 +216,20 @@
 </div>
 
 <!-- ============ v2.9: BẢNG QUẢN LÝ GHI CHÚ (toàn dự án) ============ -->
+<!-- v2.10: THÔNG BÁO – thay đổi trên các dự án nhóm -->
+<div id="ntPanel" class="panel" hidden>
+  <header class="topbar">
+    <button class="icon-btn" id="ntClose" aria-label="Đóng"><svg><use href="#i-back"/></svg></button>
+    <div class="title-2"><b>Thông báo</b><small id="ntSub"></small></div>
+    <button class="icon-btn" id="ntMenu" aria-label="Menu"><svg><use href="#i-more"/></svg></button>
+  </header>
+  <div class="lp-tools nt-tools">
+    <select id="ntProj" aria-label="Dự án"></select>
+    <label class="nt-unread"><input type="checkbox" id="ntUnread"><span>Chỉ chưa đọc</span></label>
+  </div>
+  <div class="nt-list" id="ntList"></div>
+</div>
+
 <div id="mgrPanel" class="panel" hidden>
   <header class="topbar">
     <button class="icon-btn" id="mgClose" aria-label="Đóng"><svg><use href="#i-back"/></svg></button>
