@@ -184,6 +184,7 @@
       <button class="btn" id="btnCamera"><svg><use href="#i-camera"/></svg> Chụp ảnh</button>
       <button class="btn" id="btnGallery"><svg><use href="#i-image"/></svg> Thư viện</button>
     </div>
+    <div class="reps-box" id="shReps" hidden></div>
     <p class="meta" id="shMeta"></p>
   </div>
   <div class="sheet-actions">
@@ -316,6 +317,8 @@
       <label class="ck" id="rpFiltRow" hidden><input type="checkbox" id="rpFilt"><span>Chỉ lấy các điểm theo bộ lọc đang dùng: <b id="rpFiltTxt"></b></span></label>
       <div class="fld"><span>Bản vẽ</span><div id="rpDwgs" class="dwg-checks"></div></div>
       <p class="rp-count" id="rpCount"></p>
+      <label class="ck rp-mark" id="rpMarkRow"><input type="checkbox" id="rpMark" checked><span><b>Sau khi xuất: chuyển trạng thái và ghi số báo cáo lên điểm</b><small>Vướng mắc → Đã gửi · Phát sinh → Đã trình · loại khác → Đang xử lý (trừ Hiện trạng). Chỉ đổi điểm đang ở bước đầu. Bỏ chọn khi xuất báo cáo nội bộ.</small></span></label>
+      <p class="rp-internal" id="rpInternal" hidden></p>
     </section>
     <section class="rp-card">
       <h4>Thông tin báo cáo <small id="rpProjHint"></small></h4>

@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -52,6 +52,24 @@ const flowOf = c => FLOW[c] || FLOW._;
 const stOf = m => ST[m.status] || ST[flowOf(m.cat)[0]];
 const isClosed = m => !!stOf(m).closed;
 const isOverdue = m => !!m.due && !isClosed(m) && m.due < todayISO();
+/* ---------- v2.11: xuất báo cáo PDF → chuyển trạng thái + ghi báo cáo lên điểm ----------
+   - Điểm đang ở bước đầu: VM → Đã gửi, PS → Đã trình, các loại khác → Đang xử lý. Hiện trạng (HT) không đổi (trạng thái tự tính theo công tác).
+     Điểm đã ở bước sau / đã đóng: giữ nguyên, không kéo lùi.
+   - Mỗi điểm có m.reps = [{ id, no, t, d, at, by, bn }] (id báo cáo, số, tiêu đề, ngày lập, lúc xuất, email + tên người xuất) – đồng bộ cho cả nhóm.
+     Báo cáo hết thì để m.reps = [] (không xóa trường) để máy khác ghi đè được.
+   - Dự án nhóm: chỉ Quản lý / Biên tập; Đóng góp, Chỉ xem xuất là báo cáo nội bộ (không đổi gì trên điểm). Rules Firestore giữ nguyên.
+   - Xóa báo cáo → gỡ khỏi các điểm, KHÔNG trả trạng thái. */
+const RP_NEXT = { VM: 'vm_sent', PS: 'ps_sub', _: 'doing' };
+/** trạng thái sẽ chuyển sang khi xuất báo cáo (null = giữ nguyên) */
+function rpNextSt(m) {
+  if (m.cat === 'HT') return null;
+  const fl = flowOf(m.cat), cur = fl.includes(m.status) ? m.status : fl[0];
+  return cur === fl[0] ? (RP_NEXT[m.cat] || RP_NEXT._) : null;
+}
+/** người dùng có được đổi trạng thái / ghi báo cáo lên điểm của dự án này không (dự án cá nhân: luôn được) */
+const rpCanMark = pid => Cloud.canManageDwg(pid);
+const repsOf = m => Array.isArray(m?.reps) ? m.reps : [];
+const rpRefLabel = r => [r.no ? t("Số {0}", [r.no]) : (r.t || t("Báo cáo")), r.d ? fmtISO(r.d) : ''].filter(Boolean).join(' · ');
 /* ---------- v2.8: hạng mục thi công – chỉ cho loại Hiện trạng ----------
    Dự án có danh sách "công tác" (project.works = [{ id, name, steps: [{ id, name }], off }]) – chỉ Quản lý sửa.
    Điểm Hiện trạng chọn một công tác (m.work) và tick lần lượt từng bước: m.steps = { stepId: { d: 'YYYY-MM-DD', by: email, name } }.
@@ -292,6 +310,7 @@ function menu(items) {
   mn.innerHTML = '';
   items.forEach(it => {
     if (it === '-') { mn.appendChild(document.createElement('hr')); return; }
+    if (it.info) { const p = document.createElement('p'); p.className = 'menu-info'; p.textContent = it.info; mn.appendChild(p); return; } // v2.11: dòng chữ giải thích, không bấm được
     const b = document.createElement('button');
     if (it.danger) b.className = 'danger';
     b.innerHTML = (it.icon ? `<svg><use href="#${it.icon}"/></svg>` : '') + `<span>${esc(it.label)}</span>`;
@@ -668,6 +687,7 @@ $('#pjSelCopy').onclick = () => copyDialog(selIds(), false);
 async function renderReports() {
   const box = $('#rptList'); if (!box || !S.project) return;
   const rs = (await DB.byIdx('reports', 'projectId', S.project.id)).sort((a, b) => b.created - a.created);
+  S.repIds = new Set(rs.map(r => r.id)); // v2.11: báo cáo có trên máy này (thẻ điểm dùng để biết mở được hay không)
   $('#rptTitle').hidden = !rs.length; box.innerHTML = '';
   rs.forEach(r => {
     const el = document.createElement('div'); el.className = 'rpt'; el.setAttribute('role', 'button');
@@ -679,12 +699,44 @@ async function renderReports() {
       menu([
         { label: t("Chia sẻ sang ứng dụng khác"), icon: 'i-export', action: () => { const f = file(); if (canShareFile(f)) shareFile(f); else saveFile(f); } },
         ...(isIOS() && isStandalone() ? [] : [{ label: t("Lưu về máy"), icon: 'i-doc', action: () => saveFile(file()) }]),
+        ...(rpLinked(r).length ? [{ label: t("Xem các điểm trong báo cáo ({0})", [rpLinked(r).length]), icon: 'i-list', action: () => rpShowMarks(r.id, r.no, r.title) }] : []),
         '-',
-        { label: t("Xóa báo cáo này"), icon: 'i-trash', danger: true, action: async () => { if (await confirmBox(t("Xóa báo cáo?"), esc(r.name), t("Xóa"), true)) { await DB.del('reports', r.id); renderReports(); } } },
+        { label: t("Xóa báo cáo này"), icon: 'i-trash', danger: true, action: () => rpDelete(r) },
       ]);
     };
     box.appendChild(el);
   });
+}
+/* ---------- v2.11: báo cáo ↔ điểm ---------- */
+/** các điểm (còn trong dự án) thuộc báo cáo r: theo danh sách lưu trong báo cáo hoặc theo m.reps */
+const rpLinked = r => { const ids = new Set(r.markIds || []); return S.markers.filter(m => ids.has(m.id) || repsOf(m).some(x => x.id === r.id)); };
+/** mở danh sách các điểm của một báo cáo */
+async function rpShowMarks(rid, no, title) {
+  const rec = await DB.get('reports', rid);
+  const ms = rec ? rpLinked(rec) : S.markers.filter(m => repsOf(m).some(x => x.id === rid));
+  if (!ms.length) { toast(t("Các điểm của báo cáo này không còn trong dự án")); return; }
+  openProjList(null, { ids: new Set(ms.map(m => m.id)), title: no ? t("Báo cáo số {0}", [no]) : title || t("Báo cáo") });
+}
+/** gỡ báo cáo rid khỏi các điểm (không đổi trạng thái). Trả về số điểm không gỡ được vì không có quyền. */
+async function rpUnlink(rid, list) {
+  let skip = 0;
+  for (const m of list) {
+    if (!repsOf(m).some(x => x.id === rid)) continue;
+    if (!Cloud.canEditMark(m)) { skip++; continue; }
+    m.reps = repsOf(m).filter(x => x.id !== rid); // để [] chứ không xóa trường – máy khác nhận bản mới sẽ ghi đè được
+    await saveMarker(m);
+  }
+  if (S.cur) paintReps(S.cur);
+  return skip;
+}
+async function rpDelete(r) {
+  const linked = S.markers.filter(m => repsOf(m).some(x => x.id === r.id));
+  const msg = esc(r.name) + (linked.length ? '<br><br>' + t("Số báo cáo sẽ được gỡ khỏi <b>{0} điểm</b>. Trạng thái các điểm giữ nguyên.", [linked.length]) : '');
+  if (!await confirmBox(t("Xóa báo cáo?"), msg, t("Xóa"), true)) return;
+  await DB.del('reports', r.id);
+  const skip = await rpUnlink(r.id, linked);
+  renderReports();
+  if (skip) toast(t("Không gỡ được khỏi {0} điểm (không có quyền sửa) – nhờ Quản lý gỡ trong thẻ điểm", [skip]), 4500);
 }
 function drawingMenu(d) {
   const can = Cloud.canManageDwg(S.project.id);
@@ -902,7 +954,7 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
         await DB.put('photos', np); phIds.push(np.id); out.phs++;
       }
       const nm = {};
-      for (const k in m) if (!/^_/.test(k) && !['id', 'projectId', 'drawingId', 'n', 'photoIds', 'eby', 'sv'].includes(k)) nm[k] = m[k];
+      for (const k in m) if (!/^_/.test(k) && !['id', 'projectId', 'drawingId', 'n', 'photoIds', 'eby', 'sv', 'reps'].includes(k)) nm[k] = m[k]; // v2.11: không mang theo báo cáo đã xuất
       Object.assign(nm, { id: nid, projectId: dstPid, drawingId: nd.id, extra: { ...(m.extra || {}) }, photoIds: phIds, updated: now,
         n: dstTeam ? null : (cnt[m.cat] = (cnt[m.cat] || 0) + 1) });
       if (nm.work) { const w2 = mapWork(nm.work); if (w2) nm.steps = { ...(nm.steps || {}) }; else { delete nm.work; delete nm.steps; } }
@@ -1506,7 +1558,7 @@ function paintSheet() {
   });
   $('#shMove span').textContent = m.kind === 'point' || m.kind === 'tick' ? t("Di chuyển") : t("Vẽ lại");
   $('#shCode').textContent = markCode(m) + (progTxt(m) ? ' · ' + progTxt(m) : '');
-  paintWork(m);
+  paintWork(m); paintReps(m);
   updateNav();
   $('#shMeta').textContent = t("{0} · {1} · Trang {2} · Tạo {3} · Sửa {4}", [t(CATS[m.cat].name), t(KINDS[m.kind]), m.page, fmtDate(m.created), fmtDate(m.updated)]) +
     (m.by ? ' · ' + t("Người tạo: {0}", [creatorName(m.by)]) : '') + (m.n == null && Cloud.isCloud(m.projectId) ? ' · ' + t("chờ máy chủ cấp số") : '');
@@ -1524,6 +1576,39 @@ function applySheetPerm(m) {
   $('#shStatus').querySelectorAll('button').forEach(b => { b.disabled = !ed; });
   $('#shRo').hidden = ed;
   if (!ed) $('#shRo').textContent = Cloud.role(m.projectId) === 'viewer' ? t("Bạn có quyền Chỉ xem trong dự án này") : t("Điểm do {0} tạo – bạn chỉ xem được", [creatorName(m.by) || '?']);
+}
+/* ---------- v2.11: "Đã xuất trong báo cáo" trong thẻ điểm ---------- */
+function paintReps(m) {
+  const box = $('#shReps'); if (!box) return;
+  const rs = [...repsOf(m)].sort((a, b) => (b.at || 0) - (a.at || 0));
+  box.hidden = !rs.length;
+  if (!rs.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="sec-label"><span>${esc(t("Đã xuất trong báo cáo"))} <small>(${rs.length})</small></span></div><div class="rep-chips">` +
+    rs.map((r, i) => `<button class="rep-chip${S.repIds?.has(r.id) ? '' : ' away'}" data-i="${i}"><svg><use href="#i-doc"/></svg><span>${esc(rpRefLabel(r))}</span>` +
+      `${r.bn || r.by ? `<small>${esc(r.bn || creatorName(r.by))}</small>` : ''}</button>`).join('') + '</div>';
+  box.querySelectorAll('.rep-chip').forEach(b => b.onclick = () => repMenu(m, rs[+b.dataset.i]));
+}
+/** chạm một báo cáo trong thẻ điểm: có file trên máy → chia sẻ / lưu; không có → báo nằm trên máy người xuất, Quản lý / Biên tập gỡ được */
+async function repMenu(m, r) {
+  const rec = await DB.get('reports', r.id);
+  const head = { info: [r.t, t("Xuất lúc {0}", [fmtDate(r.at)]) + (r.bn || r.by ? ' · ' + (r.bn || creatorName(r.by)) : '')].filter(Boolean).join('\n') };
+  const linked = rec ? rpLinked(rec) : S.markers.filter(x => repsOf(x).some(y => y.id === r.id));
+  const view = { label: t("Xem các điểm trong báo cáo ({0})", [linked.length]), icon: 'i-list', action: () => { if (hasLayer('sheet')) closeLayer('sheet'); setTimeout(() => rpShowMarks(r.id, r.no, r.t), 60); } };
+  if (rec) {
+    const file = () => new File([rec.blob], rec.name, { type: 'application/pdf' });
+    menu([head, { label: t("Chia sẻ sang ứng dụng khác"), icon: 'i-export', action: () => { const f = file(); if (canShareFile(f)) shareFile(f); else saveFile(f); } },
+      ...(isIOS() && isStandalone() ? [] : [{ label: t("Lưu về máy"), icon: 'i-doc', action: () => saveFile(file()) }]), view]);
+    return;
+  }
+  const can = rpCanMark(m.projectId) && Cloud.canEditMark(m);
+  menu([head, { info: t("File báo cáo không có trên máy này (nằm trên máy người xuất).") }, view,
+    ...(can ? ['-', { label: t("Gỡ báo cáo khỏi điểm này"), icon: 'i-close', danger: true, action: () => rpUnlinkAsk(r, [m]) },
+      ...(linked.length > 1 ? [{ label: t("Gỡ báo cáo khỏi cả {0} điểm", [linked.length]), icon: 'i-close', danger: true, action: () => rpUnlinkAsk(r, linked) }] : [])] : [])]);
+}
+async function rpUnlinkAsk(r, list) {
+  if (!await confirmBox(t("Gỡ báo cáo?"), t("Gỡ <b>{0}</b> khỏi {1} điểm. Trạng thái các điểm giữ nguyên.", [esc(rpRefLabel(r)), list.length]), t("Gỡ"), true)) return;
+  const skip = await rpUnlink(r.id, list);
+  toast(skip ? t("Không gỡ được khỏi {0} điểm (không có quyền sửa) – nhờ Quản lý gỡ trong thẻ điểm", [skip]) : t("Đã gỡ báo cáo khỏi {0} điểm", [list.length - skip]), 4000);
 }
 /* ---------- v2.8: công tác + các bước thi công trong thẻ điểm Hiện trạng ---------- */
 const svgCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
@@ -2203,11 +2288,12 @@ const sortMarks = ms => [...ms].sort((a, b) => catOrder(a.cat) - catOrder(b.cat)
 /** LS: phạm vi danh sách – trong một bản vẽ (mặc định) hoặc toàn dự án (v2.7: bấm thẻ thống kê ở màn hình dự án). */
 let LS = { proj: false, cat: null, items: [] };
 function openList() { LS = { proj: false, cat: null, items: [] }; $('#lpTitle').textContent = t("Danh sách"); $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; }); renderList(); }
-function openProjList(cat) {
-  LS = { proj: true, cat: cat || null, items: [] };
-  $('#lpTitle').textContent = cat ? t("{0} – toàn dự án", [t(CATS[cat].name)]) : t("Toàn dự án");
+/** opts.ids (v2.11): chỉ các điểm này (VD điểm của một báo cáo) – không áp bộ lọc; opts.title: tiêu đề danh sách */
+function openProjList(cat, opts = {}) {
+  LS = { proj: true, cat: cat || null, items: [], ids: opts.ids || null };
+  $('#lpTitle').textContent = opts.title || (cat ? t("{0} – toàn dự án", [t(CATS[cat].name)]) : t("Toàn dự án"));
   $('#lpSearch').value = '';
-  $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; LS.proj = false; }); renderList();
+  $('#listPanel').hidden = false; pushLayer('list', () => { $('#listPanel').hidden = true; LS.proj = false; LS.ids = null; }); renderList();
 }
 const codeCmp = (a, b) => catOrder(a.cat) - catOrder(b.cat) || numOf(a) - numOf(b);
 const LIST_SORTS = {
@@ -2222,13 +2308,13 @@ $('#lpSort').value = listSortKey();
 $('#lpSort').onchange = () => { try { localStorage.setItem('pm.lpSort', $('#lpSort').value); } catch {} renderList(); };
 function renderList() {
   const q = $('#lpSearch').value.trim().toLowerCase();
-  const all = LS.proj ? S.markers.filter(m => !LS.cat || m.cat === LS.cat) : dwgMarkers(), sk = LIST_SORTS[$('#lpSort').value] ? $('#lpSort').value : 'code';
-  const pass = LS.proj ? passProj : passFilter, dOrd = id => S.drawings.findIndex(d => d.id === id);
+  const all = LS.proj ? S.markers.filter(m => (!LS.cat || m.cat === LS.cat) && (!LS.ids || LS.ids.has(m.id))) : dwgMarkers(), sk = LIST_SORTS[$('#lpSort').value] ? $('#lpSort').value : 'code';
+  const pass = LS.ids ? () => true : LS.proj ? passProj : passFilter, dOrd = id => S.drawings.findIndex(d => d.id === id);
   const sorter = LS.proj && sk === 'code' ? (a, b) => dOrd(a.drawingId) - dOrd(b.drawingId) || codeCmp(a, b) : LIST_SORTS[sk];
   const ms = [...(all.filter(pass).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)))].sort(sorter);
   LS.items = ms;
   const open = ms.filter(m => !isClosed(m)).length, over = ms.filter(isOverdue).length;
-  $('#lpSum').innerHTML = t("<b>{0}</b>{1} điểm · {2} chưa xong{3}{4}", [ms.length, ms.length !== all.length ? '/' + all.length : '', open, over ? t(" · <span style=\"color:#dc2626\">{0} quá hạn</span>", [over]) : '', filterActive(LS.proj) ? t(" · lọc: {0}", [esc(filterSummary(LS.proj))]) : '']);
+  $('#lpSum').innerHTML = t("<b>{0}</b>{1} điểm · {2} chưa xong{3}{4}", [ms.length, ms.length !== all.length ? '/' + all.length : '', open, over ? t(" · <span style=\"color:#dc2626\">{0} quá hạn</span>", [over]) : '', !LS.ids && filterActive(LS.proj) ? t(" · lọc: {0}", [esc(filterSummary(LS.proj))]) : '']);
   const box = $('#lpList'); box.innerHTML = '';
   if (!ms.length) { box.innerHTML = `<div class="empty"><p>${all.length ? t("Không có điểm phù hợp.") : t("Chưa có điểm ghi nhận nào.<br>Bấm “Đánh dấu”, chọn loại rồi chạm/kéo trên bản vẽ.")}</p></div>`; return; }
   let lastCat = null, lastDwg = null;
@@ -2764,23 +2850,32 @@ function openReport(dwgIds, opts = {}) {
   $('#rpPerRow').value = rp.perRow || '2'; $('#rpQuality').value = rp.quality || 'std';
   $('#rpTitle').value = rpAutoTitle();
   $('#rpDrawing').checked = rp.drawing !== false; $('#rpDetail').checked = rp.detail !== false; $('#rpSnip').checked = rp.snip !== false;
+  // v2.11: chuyển trạng thái + ghi số báo cáo lên điểm – Quản lý / Biên tập (dự án cá nhân: luôn được); Đóng góp, Chỉ xem: báo cáo nội bộ
+  const canM = rpCanMark(p.id);
+  $('#rpMarkRow').hidden = !canM; $('#rpMark').checked = canM && rp.mark !== false;
+  $('#rpInternal').hidden = canM;
+  if (!canM) $('#rpInternal').textContent = t("Quyền {0}: báo cáo bạn xuất là báo cáo nội bộ – không đổi trạng thái và không ghi số báo cáo lên điểm.", [t(ROLES[Cloud.role(p.id)] || '')]);
   fillReportProjectHint(); updateRpCount();
   $('#reportPanel').hidden = false;
   pushLayer('report', () => { saveRpForm(); $('#reportPanel').hidden = true; });
 }
 function updateRpCount() {
   const ms = rpSelected(), ph = ms.reduce((a, m) => a + m.photoIds.length, 0);
-  $('#rpCount').textContent = t("Báo cáo gồm {0} điểm, {1} ảnh hiện trường, {2} bản vẽ.", [ms.length, ph, RP.dwgs.length]);
+  $('#rpCount').textContent = t("Báo cáo gồm {0} điểm, {1} ảnh hiện trường, {2} bản vẽ.", [ms.length, ph, RP.dwgs.length]) +
+    (rpMarkOn() ? ' ' + t("Sẽ chuyển trạng thái {0} điểm.", [ms.filter(rpNextSt).length]) : '');
 }
+const rpMarkOn = () => !$('#rpMarkRow').hidden && $('#rpMark').checked;
 function saveRpForm() {
   if (!S.project) return;
   S.project.rp = { lang: $('#rpLang').value, summary: $('#rpSummary').value, st: $('#rpSt').value, perRow: $('#rpPerRow').value, quality: $('#rpQuality').value,
-    drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked };
+    drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked,
+    mark: $('#rpMarkRow').hidden ? (S.project.rp?.mark !== false) : $('#rpMark').checked };
   DB.put('projects', S.project);
 }
 $('#rpTitle').addEventListener('input', () => { RP.titleTouched = true; });
 $('#rpSt').onchange = updateRpCount;
 $('#rpFilt').onchange = updateRpCount;
+$('#rpMark').onchange = updateRpCount;
 $('#rpLang').onchange = () => { if (!RP.titleTouched) $('#rpTitle').value = rpAutoTitle(); };
 $('#rpClose').onclick = () => closeLayer('report');
 $('#rpEditProj').onclick = () => openProjPanel(S.project);
@@ -2792,7 +2887,7 @@ $('#rpGo').onclick = async () => {
   const cfg = { title: $('#rpTitle').value.trim() || rpAutoTitle(), no: $('#rpNo').value.trim(), date: $('#rpDate').value || todayISO(),
     to: $('#rpTo').value.trim(), summary: $('#rpSummary').value.trim(), perRow: +$('#rpPerRow').value, quality: $('#rpQuality').value,
     drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked,
-    dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang() };
+    dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang(), mark: rpMarkOn() && rpCanMark(p.id) };
   if (Cloud.isCloud(p.id) && !await teamReady(ms, cfg.dwgs)) return;
   const ok = await buildReport(cfg);
   if (ok && Cloud.isCloud(p.id) && !p.reported) { p.reported = true; await DB.put('projects', p); }
@@ -2822,8 +2917,13 @@ async function buildReport(cfg) {
   setLang(cfg.lang || appLang);
   try { r = await buildReport0(cfg, appLang); } finally { setLang(appLang); }
   if (!r) return false;
+  const ch = cfg.mark && r.rec ? await rpApplyMarks(r.rec, cfg.marks) : null;
   renderReports();
-  await deliverFile(r.blob, r.fname, t("Đã tạo báo cáo"), t("Báo cáo được lưu trong mục <b>Báo cáo đã xuất</b> của dự án – có thể chia sẻ lại bất cứ lúc nào."));
+  const note = t("Báo cáo được lưu trong mục <b>Báo cáo đã xuất</b> của dự án – có thể chia sẻ lại bất cứ lúc nào.") +
+    (ch ? '<br><br>' + (ch.length ? t("Đã chuyển trạng thái <b>{0} điểm</b> ({1}) và ghi số báo cáo lên {2} điểm.", [ch.length, esc(rpStSummary(ch)), cfg.marks.length])
+      : t("Đã ghi số báo cáo lên {0} điểm (không có điểm nào cần chuyển trạng thái).", [cfg.marks.length])) : '');
+  await deliverFile(r.blob, r.fname, t("Đã tạo báo cáo"), note);
+  if (ch?.length) snack(t("Đã chuyển trạng thái {0} điểm", [ch.length]), t("Hoàn tác"), () => rpUndo(ch), 10000);
   return true;
 }
 async function buildReport0(cfg, AL) {
@@ -3175,9 +3275,11 @@ async function buildReport0(cfg, AL) {
     const dd = fmtISO(cfg.date).replace(/\//g, '-');
     const fname = asciiName(`${getLang() === 'vi' ? 'BaoCao' : 'Report'}_${cfg.no ? cfg.no + '_' : ''}${P.code || P.name}_${dd}.pdf`);
     const blob = new Blob([bytes], { type: 'application/pdf' });
-    try { await DB.put('reports', { id: uid(), projectId: P.id, name: fname, title: N(cfg.title), no: cfg.no, count: ms.length, size: blob.size, created: Date.now(), blob }); }
-    catch (e) { console.warn('save report', e); }
-    return { blob, fname };
+    // v2.11: lưu thêm ngày lập + danh sách điểm (để xem lại điểm của báo cáo, gỡ khỏi điểm khi xóa)
+    const rec = { id: uid(), projectId: P.id, name: fname, title: N(cfg.title), no: cfg.no, date: cfg.date, count: ms.length, markIds: ms.map(m => m.id), size: blob.size, created: Date.now(), blob };
+    try { await DB.put('reports', rec); }
+    catch (e) { console.warn('save report', e); return { blob, fname, rec: null }; }
+    return { blob, fname, rec };
   } catch (e) {
     unbusy(); console.error(e);
     modal({ title: ui("Tạo báo cáo lỗi"), html: esc(e.message || e) });
@@ -3185,6 +3287,47 @@ async function buildReport0(cfg, AL) {
   } finally {
     docs.forEach(d => { try { d.destroy(); } catch {} });
   }
+}
+
+/* ---------- v2.11: sau khi xuất báo cáo – chuyển trạng thái, ghi báo cáo lên điểm, hoàn tác ---------- */
+async function rpApplyMarks(rec, ms) {
+  const me = Cloud.user;
+  const ref = { id: rec.id, no: rec.no || '', t: rec.title || '', d: rec.date || todayISO(), at: rec.created, by: me?.email || '', bn: me?.name || '' };
+  const ch = [];
+  busy(t("Đang cập nhật {0} điểm…", [ms.length]));
+  try {
+    for (const m0 of ms) {
+      const m = S.markers.find(x => x.id === m0.id); if (!m || !Cloud.canEditMark(m)) continue;
+      const nx = rpNextSt(m);
+      m.reps = [...repsOf(m).filter(x => x.id !== ref.id), ref];
+      if (nx) { ch.push({ id: m.id, a: m.status, b: nx }); m.status = nx; }
+      await saveMarker(m);
+    }
+  } finally { unbusy(); }
+  rpRefreshViews();
+  return ch;
+}
+/** "Đã gửi: 3, Đang xử lý: 5" */
+function rpStSummary(ch) {
+  const cnt = new Map(); ch.forEach(c => cnt.set(c.b, (cnt.get(c.b) || 0) + 1));
+  return [...cnt].map(([k, n]) => `${t(ST[k].label)}: ${n}`).join(', ');
+}
+/** hoàn tác: trả trạng thái các điểm vừa chuyển (bỏ qua điểm đã bị đổi tiếp sau đó); số báo cáo vẫn giữ trên điểm */
+async function rpUndo(ch) {
+  let k = 0;
+  for (const c of ch) {
+    const m = S.markers.find(x => x.id === c.id);
+    if (!m || m.status !== c.b || !Cloud.canEditMark(m)) continue;
+    m.status = c.a; await saveMarker(m); k++;
+  }
+  rpRefreshViews();
+  toast(t("Đã trả lại trạng thái {0} điểm", [k]));
+}
+function rpRefreshViews() {
+  if (S.base) { renderMarks(); updateCounts(); }
+  if (S.cur && !sheet.hidden) paintSheet();
+  if ($('#project').classList.contains('active')) renderProject();
+  if (mgOpen()) renderMgr();
 }
 
 /* ======================= v2.10: THÔNG BÁO THAY ĐỔI (dự án nhóm) =======================
@@ -3198,7 +3341,7 @@ async function buildReport0(cfg, AL) {
 const NT = { proj: '', unread: false, limit: 200, items: [], q: Promise.resolve(), badgeT: null };
 const NT_KEEP = 30 * DAY, NT_MERGE = 15 * 60e3, NT_BULK = 50;
 const NT_ORDER = ['status', 'owner', 'due', 'step', 'photo', 'edit'];
-const NT_SKIP = new Set(['id', 'projectId', 'updated', 'eby', 'sv', 'by', 'byName', 'n', 'created', 'photoIds', 'steps', 'status', 'owner', 'due', 'deleted', 'deletedBy']);
+const NT_SKIP = new Set(['id', 'projectId', 'updated', 'eby', 'sv', 'by', 'byName', 'n', 'created', 'photoIds', 'steps', 'status', 'owner', 'due', 'deleted', 'deletedBy', 'reps']);
 const ntMuted = () => { try { return new Set(JSON.parse(localStorage.getItem('pm.ntMute') || '[]')); } catch { return new Set(); } };
 const ntSetMuted = s => { try { localStorage.setItem('pm.ntMute', JSON.stringify([...s])); } catch {} };
 /** dự án này có được ghi thông báo không: dự án nhóm và chưa bị tắt */
@@ -3251,6 +3394,29 @@ async function ntProcess(pid, evs, remote) {
   evs.forEach(e => { const m = e.cur || e.old; if (m?.by && m.byName) ntNames.set(m.by, m.byName); });
   if (Cloud.user) ntNames.set(Cloud.user.email, Cloud.user.name);
   const nameOf = em => ntNames.get(em) || '';
+  const pAll = await RAW.byIdx('notifs', 'pid', pid), reps = new Map(), repPut = new Map();
+  pAll.filter(n => n.kind === 'rep').forEach(n => reps.set(n.rid, n));
+  // v2.11: điểm vừa được ghi một báo cáo mới (xuất báo cáo) → gộp vào MỘT thông báo của báo cáo đó; phần còn lại xử lý như thường
+  evs = evs.map(e => {
+    if (!e.old || !e.cur) return e;
+    const had = new Set(repsOf(e.old).map(r => r.id)), nr = repsOf(e.cur).filter(r => !had.has(r.id)).pop();
+    if (!nr) return e;
+    let n = reps.get(nr.id);
+    if (!n) { n = { id: uid(), pid, mid: '', kind: 'rep', rid: nr.id, no: nr.no || '', title: nr.t || '', code: '', mids: [], sts: {}, n: 0, at: e.at, actor: e.actor || nr.by || '', actorName: nameOf(e.actor || nr.by) || nr.bn || '', ch: [], read: false }; reps.set(nr.id, n); }
+    if (!n.mids.includes(e.cur.id)) { n.mids.push(e.cur.id); if (n.read) n.read = false; }
+    n.n = n.mids.length; n.at = Math.max(n.at || 0, e.at || 0);
+    if ((e.old.status || '') !== (e.cur.status || '')) {
+      const x = n.sts[e.cur.id] || { a: e.old.status || '' }; x.b = e.cur.status || '';
+      if (x.a === x.b) delete n.sts[e.cur.id]; else n.sts[e.cur.id] = x;
+    }
+    repPut.set(n.id, n);
+    return { ...e, old: { ...e.old, status: e.cur.status, reps: e.cur.reps }, rep: true };
+  });
+  // thay đổi chỉ gồm "ghi báo cáo + đổi trạng thái" thì không cần thêm dòng riêng cho từng điểm
+  evs = evs.filter(e => !e.rep || ntDiff(e.old, e.cur, p).length);
+  for (const n of repPut.values()) await RAW.put('notifs', n);
+  if (repPut.size) ntBadgeSoon();
+  if (!evs.length) return;
   if (remote && evs.length > NT_BULK) { // VD khôi phục phiên bản: một thông báo chung
     const cnt = {}; evs.forEach(e => { cnt[e.actor] = (cnt[e.actor] || 0) + 1; });
     const actor = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || '';
@@ -3274,7 +3440,16 @@ async function ntProcess(pid, evs, remote) {
     }
     if (newN) { Object.assign(newN, ntSnap(cur)); keep(newN); continue; } // vừa tạo, người nhận chưa xem → vẫn chỉ là "Điểm mới"
     if (!old) { add({ id: uid(), ...base, kind: 'new', at, ...ntSnap(cur), ch: [] }); continue; }
-    const ch = ntDiff(old, cur, p); if (!ch.length) continue;
+    let ch = ntDiff(old, cur, p); if (!ch.length) continue;
+    const sc = ch.find(c => c.f === 'status');
+    if (sc) { // v2.11: hoàn tác trạng thái vừa chuyển do xuất báo cáo (cùng người, < 15 phút) → sửa luôn thông báo của báo cáo
+      const rn = [...reps.values()].find(n => n.sts?.[m.id]?.b === sc.a && n.actor === (actor || '') && Math.abs(at - n.at) < NT_MERGE);
+      if (rn) {
+        const x = rn.sts[m.id]; x.b = sc.b; if (x.a === x.b) delete rn.sts[m.id];
+        await RAW.put('notifs', rn); ntBadgeSoon();
+        ch = ch.filter(c => c !== sc); if (!ch.length) continue;
+      }
+    }
     const last = list.filter(n => n.kind === 'upd' && n.actor === (actor || '') && Math.abs(at - n.at) < NT_MERGE).sort((a, b) => b.at - a.at)[0];
     if (last) {
       last.ch = ntMerge(last.ch, ch); Object.assign(last, ntSnap(cur), { at: Math.max(last.at, at) });
@@ -3316,6 +3491,10 @@ function ntLines(n) {
   if (n.kind === 'new') return [t("Điểm mới")];
   if (n.kind === 'del') return [t("Đã xóa điểm")];
   if (n.kind === 'bulk') return [t("{0} điểm được cập nhật cùng lúc", [n.n])];
+  if (n.kind === 'rep') {
+    const cnt = new Map(); Object.values(n.sts || {}).forEach(x => cnt.set(x.b, (cnt.get(x.b) || 0) + 1));
+    return [t("Xuất báo cáo gồm {0} điểm", [n.n || 0]), ...[...cnt].map(([k, c]) => t("{0} điểm → {1}", [c, ntStLabel(k)]))];
+  }
   return (n.ch || []).map(c => {
     if (c.f === 'status') return t("Trạng thái: {0} → {1}", [ntStLabel(c.a), ntStLabel(c.b)]);
     if (c.f === 'owner') return t("Phụ trách: {0} → {1}", [c.a || t("(trống)"), c.b || t("(trống)")]);
@@ -3357,10 +3536,11 @@ async function renderNotifs() {
   shown.forEach((n, i) => {
     const d = ntDayLabel(n.at); if (d !== day) { day = d; html += `<div class="nt-day">${esc(d)}</div>`; }
     const m = curs[i], code = m ? markCode(m) : n.code || '', title = m ? m.title || '' : n.title || '';
-    const ic = { new: '+', upd: '✎', del: '×', bulk: '≡' }[n.kind] || '•';
+    const ic = { new: '+', upd: '✎', del: '×', bulk: '≡', rep: '▤' }[n.kind] || '•';
     const who = ntWho(n.actor), pj = projs.get(n.pid)?.name || '';
     html += `<button class="nt-item${n.read ? '' : ' unread'}" data-id="${esc(n.id)}"><span class="nt-ic k-${n.kind}">${ic}</span><div class="nt-body">` +
       (n.kind === 'bulk' ? `<div class="nt-l1"><span class="nt-t">${esc(pj)}</span></div>` :
+        n.kind === 'rep' ? `<div class="nt-l1"><b>${esc(n.no ? t("Báo cáo số {0}", [n.no]) : t("Báo cáo"))}</b><span class="nt-t">${esc(n.title || '')}</span></div>` :
         `<div class="nt-l1"><b>${esc(code)}</b><span class="nt-t${title ? '' : ' empty-t'}">${esc(title || t("(chưa có tiêu đề)"))}</span></div>`) +
       `<ul class="nt-ch">${ntLines(n).map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
       `<div class="nt-meta">${esc([NT.proj || n.kind === 'bulk' ? '' : pj, who, fmtDate(n.at).slice(11)].filter(Boolean).join(' · '))}</div></div></button>`;
@@ -3380,6 +3560,15 @@ async function ntOpen(n) {
   await ntMarkRead([n]);
   if (n.kind === 'del') { toast(t("Điểm này đã bị xóa")); renderNotifs(); return; }
   if (!await RAW.get('projects', n.pid)) { toast(t("Dự án không còn trên máy này")); renderNotifs(); return; }
+  if (n.kind === 'rep') { // v2.11: mở danh sách các điểm của báo cáo
+    closeLayer('notif'); await sleep(90);
+    if (S.project?.id !== n.pid) await openProject(n.pid);
+    if (S.project?.id !== n.pid) return;
+    const ids = new Set((n.mids || []).filter(id => S.markers.some(m => m.id === id)));
+    if (!ids.size) { toast(t("Các điểm của báo cáo này không còn trong dự án")); return; }
+    openProjList(null, { ids, title: n.no ? t("Báo cáo số {0}", [n.no]) : n.title || t("Báo cáo") });
+    return;
+  }
   const m = n.mid ? await RAW.get('markers', n.mid) : null;
   if (n.mid && !m) { toast(t("Điểm này đã bị xóa")); renderNotifs(); return; }
   closeLayer('notif'); await sleep(90);
@@ -3506,7 +3695,7 @@ async function exportXlsx() {
     const P = S.project, stKeys = Object.keys(ST), stColors = [...new Set(stKeys.map(k => ST[k].color))];
     const stStyle = m => 9 + stColors.indexOf(stOf(m).color);
     const extraCols = [['proposal', "Đề xuất xử lý"], ['reply', "Phản hồi của các bên"], ['basis', "Căn cứ"], ['fix', "Yêu cầu / biện pháp khắc phục"]];
-    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
+    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), t("Báo cáo đã xuất"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
     const rows = [head.map(h => ({ v: h, s: 1 }))];
     sortMarks(S.markers).forEach(m => rows.push([
       { v: markCode(m), s: 3 }, { v: t(CATS[m.cat].name), s: 2 }, { v: t(KINDS[m.kind]), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 },
@@ -3514,9 +3703,10 @@ async function exportXlsx() {
       ...extraCols.map(([k]) => ({ v: CATS[m.cat].fields.some(f => f[0] === k) ? m.extra?.[k] || '' : '', s: 2 })),
       { v: m.owner || '', s: 2 }, { v: m.due ? xSerialISO(m.due) : '', s: 4 }, { v: t(stOf(m).label), s: stStyle(m) },
       { v: workProg(m) ? `${workProg(m).w.name} ${progTxt(m)}` : '', s: 2 },
+      { v: [...repsOf(m)].sort((a, b) => (a.at || 0) - (b.at || 0)).map(rpRefLabel).join('\n'), s: 2 }, // v2.11
       { v: isOverdue(m) ? t("Quá hạn") : '', s: 6 }, { v: m.photoIds.length, s: 5 },
       { v: m.created ? xSerialMs(m.created) : '', s: 4 }, { v: m.updated ? xSerialMs(m.updated) : '', s: 4 }, { v: m.byName || m.by || '', s: 2 }]));
-    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, 10, 8, 12, 12, 20];
+    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, 24, 10, 8, 12, 12, 20];
     const list = { name: t("Danh sách"), xml: xlsxSheet(rows, { widths }), filterRef: `$A$1:$${xCol(head.length - 1)}$${rows.length}` };
     // summary sheet
     const info = [[{ v: t("Danh sách điểm ghi nhận hiện trường"), s: 7 }], [],

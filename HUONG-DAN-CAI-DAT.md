@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.10.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.11.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -119,6 +119,24 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.11.0 – Xuất báo cáo: chuyển trạng thái + ghi số báo cáo lên điểm
+
+- **Lập báo cáo PDF** có ô *"Sau khi xuất: chuyển trạng thái và ghi số báo cáo lên điểm"* (mặc định bật, app nhớ theo từng dự án).
+  Bỏ chọn khi xuất báo cáo nội bộ.
+- Khi bật, các điểm trong báo cáo **đang ở bước đầu** được chuyển: Vướng mắc → **Đã gửi**, Phát sinh → **Đã trình**,
+  Thay đổi thiết kế / Lỗi / An toàn / Nghiệm thu / Ghi chú → **Đang xử lý**. **Hiện trạng không đổi** (tự tính theo công tác).
+  Điểm đã ở bước sau hoặc đã xong giữ nguyên, không bị kéo lùi.
+- Xuất xong có nút **Hoàn tác** (khoảng 10 giây): trả lại trạng thái, số báo cáo vẫn ghi trên điểm.
+- Thẻ điểm có mục **Đã xuất trong báo cáo**: `Số 03 · 03/12/2026 · tên người xuất`. Chạm vào để chia sẻ / lưu file
+  (nếu báo cáo nằm trên máy này) hoặc xem các điểm trong báo cáo. Ô nét đứt = file báo cáo nằm trên máy người xuất.
+- **Xóa báo cáo** (mục *Báo cáo đã xuất*) → số báo cáo được gỡ khỏi các điểm; **trạng thái giữ nguyên**.
+  Báo cáo không còn trên máy nào (xóa dữ liệu trình duyệt, khôi phục .pmk…): Quản lý / Biên tập gỡ trong thẻ điểm.
+- Dự án nhóm: chỉ **Quản lý** và **Biên tập** chuyển trạng thái / ghi số báo cáo. **Đóng góp** và **Chỉ xem** xuất là báo cáo nội bộ
+  (không đổi gì trên điểm). **Rules Firestore không đổi.**
+- Chuông thông báo: mỗi báo cáo **gộp thành 1 dòng** ("Xuất báo cáo gồm N điểm · X điểm → Đã gửi…"); chạm để mở danh sách các điểm.
+- Excel danh sách điểm có thêm cột **Báo cáo đã xuất**.
+- Sao chép / nhân bản điểm sang bản vẽ, dự án khác: không mang theo số báo cáo. Báo cáo xuất trước bản 2.11 không gắn ngược được.
 
 ## Có gì mới trong bản 2.10.0 – Thông báo thay đổi (dự án nhóm)
 - **Nút chuông 🔔** ở màn hình chính (thông báo của mọi dự án nhóm anh/chị tham gia) và ở màn hình dự án (chỉ dự án đó). Số đỏ = số thông báo chưa đọc.
