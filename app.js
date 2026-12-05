@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.11.0';
+const APP_VERSION = '2.12.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -442,7 +442,7 @@ const S = {
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' },
+  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' },
   sel: null, // v2.7: Set id bản vẽ đang chọn ở màn hình dự án (null = không ở chế độ chọn)
 };
 try { S.showThumbs = localStorage.getItem('pm.thumbs') === '1'; const t = JSON.parse(localStorage.getItem('pm.tool') || 'null'); if (t && CATS[t.cat] && KINDS[t.kind]) S.tool = t; } catch {}
@@ -1367,7 +1367,11 @@ function markGeom(m, toDisp) {
   if (m.kind === 'arrow') { const b = toDisp(m.x2, m.y2); return { tip: a, tail: b, anchor: b }; }
   return { anchor: a, point: a };
 }
-const emptyFilter = () => ({ cats: [], st: 'all', owner: '', by: '', over: false, dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' });
+/* v2.12: bộ lọc thêm sts (bước trạng thái cụ thể), owners (nhiều người; '' = chưa giao), due ('over' quá hạn | 'soon' đến hạn trong 7 ngày | 'none' chưa đặt hạn),
+   rep ('none' chưa xuất | 'any' đã xuất | 'r:<id báo cáo>'), photo ('yes' | 'no'). Thay cho owner (một người) và over (quá hạn) của bản cũ. */
+const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' });
+const stKey = m => ST[m.status] ? m.status : flowOf(m.cat)[0];
+const isDueSoon = m => { if (!m.due || isClosed(m)) return false; const td = todayISO(); return m.due >= td && m.due <= isoDay(Date.now() + 7 * DAY); };
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const isoDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** [from, to) in ms for the "recorded date" filter, or null when not filtering by date. */
@@ -1393,15 +1397,21 @@ const passFilter = m => {
   if (f.cats.length && !f.cats.includes(m.cat)) return false;
   if (f.st === 'open' && isClosed(m)) return false;
   if (f.st === 'closed' && !isClosed(m)) return false;
-  if (f.owner && (m.owner || '') !== f.owner) return false;
+  if (f.sts?.length && !f.sts.includes(stKey(m))) return false;
+  if (f.owners?.length && !f.owners.includes((m.owner || '').trim())) return false;
   if (f.by && (m.by || '') !== f.by) return false;
-  if (f.over && !isOverdue(m)) return false;
+  if (f.due === 'over' && !isOverdue(m)) return false;
+  if (f.due === 'soon' && !isDueSoon(m)) return false;
+  if (f.due === 'none' && m.due) return false;
+  if (f.photo === 'yes' && !m.photoIds?.length) return false;
+  if (f.photo === 'no' && m.photoIds?.length) return false;
+  if (f.rep) { const rs = repsOf(m); if (f.rep === 'none' ? rs.length : f.rep === 'any' ? !rs.length : !rs.some(x => 'r:' + x.id === f.rep)) return false; }
   if (f.work && !(m.cat === WORK_CAT && m.work === f.work)) return false; // v2.8: theo công tác thi công
   if (f.work && f.step && m.steps?.[f.step]) return false;              // … và chưa xong bước này
   return true;
 };
 /** proj = true: màn hình dự án (thống kê, danh sách toàn dự án) – thêm điều kiện "bản vẽ". Trong một bản vẽ thì bỏ qua điều kiện này. */
-const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.owner || f.by || f.over || dateRange(f) || f.work || (proj && f.dwgs?.length)); };
+const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.sts?.length || f.owners?.length || f.by || f.due || f.rep || f.photo || dateRange(f) || f.work || (proj && f.dwgs?.length)); };
 const passProj = m => (!S.filter.dwgs?.length || S.filter.dwgs.includes(m.drawingId)) && passFilter(m);
 function svgEl(tag, attrs) { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; }
 function renderMarks() {
@@ -2210,12 +2220,26 @@ async function storeEditedPhoto(blob, restore) {
 }
 
 /* ======================= FILTER ======================= */
+/** v2.12: các báo cáo đã ghi trên điểm của dự án (lấy từ m.reps – có cả báo cáo xuất trên máy khác), mới nhất trước */
+function fltReports() {
+  const map = new Map();
+  for (const m of S.markers) for (const r of repsOf(m)) if (r?.id && !map.has(r.id)) map.set(r.id, r);
+  return [...map.values()].sort((a, b) => (b.at || 0) - (a.at || 0));
+}
 function filterSummary(proj = false) {
   const f = S.filter, parts = [];
   if (proj && f.dwgs?.length) parts.push(f.dwgs.length === 1 ? dwgName(f.dwgs[0]) : t("{0} bản vẽ", [f.dwgs.length]));
   if (f.cats.length) parts.push(f.cats.map(c => t(CATS[c].name)).join(', '));
   if (f.st === 'open') parts.push(t("chưa xong")); if (f.st === 'closed') parts.push(t("đã xong"));
-  if (f.owner) parts.push(f.owner); if (f.by) parts.push(t("tạo bởi {0}", [creatorName(f.by)])); if (f.over) parts.push(t("quá hạn"));
+  if (f.sts?.length) parts.push(f.sts.map(k => t(ST[k]?.label || k)).join(', '));
+  if (f.owners?.length) parts.push(f.owners.map(o => o || t("chưa giao phụ trách")).join(', '));
+  if (f.by) parts.push(t("tạo bởi {0}", [creatorName(f.by)]));
+  if (f.due) parts.push({ over: t("quá hạn"), soon: t("đến hạn trong 7 ngày"), none: t("chưa đặt hạn") }[f.due] || '');
+  if (f.photo) parts.push(f.photo === 'yes' ? t("có ảnh") : t("chưa có ảnh"));
+  if (f.rep) {
+    const r = f.rep.startsWith('r:') ? fltReports().find(x => 'r:' + x.id === f.rep) : null;
+    parts.push(f.rep === 'none' ? t("chưa xuất báo cáo") : f.rep === 'any' ? t("đã xuất báo cáo") : r ? t("trong báo cáo {0}", [rpRefLabel(r)]) : t("trong báo cáo đã chọn"));
+  }
   if (f.work) { const w = worksOf(S.project).find(x => x.id === f.work), st = w?.steps.find(x => x.id === f.step); parts.push((w?.name || '?') + (st ? ' – ' + t("chưa xong “{0}”", [st.name]) : '')); }
   if (dateRange(f)) parts.push({ today: t("ghi nhận hôm nay"), yest: t("ghi nhận hôm qua"), '7': t("ghi nhận 7 ngày qua"), '30': t("ghi nhận 30 ngày qua") }[f.dmode] ||
     t("ghi nhận {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…']));
@@ -2239,32 +2263,51 @@ function afterFilter() {
 }
 async function openFilter(proj = false) {
   proj = proj === true;
-  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])] };
+  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])] };
   const dwgGrp = proj && S.drawings.length > 1 ? `<div class="grp"><span>${esc(t("Bản vẽ"))}</span><div class="chips dwg-chips" id="fDwgs">${S.drawings.map(d => `<button class="chip lt ${f.dwgs.includes(d.id) ? 'on' : ''}" data-w="${d.id}"><span>${esc(d.name)}</span></button>`).join('')}</div></div>` : '';
   const DM = [['all', t("Tất cả")], ['today', t("Hôm nay")], ['yest', t("Hôm qua")], ['7', t("7 ngày qua")], ['30', t("30 ngày qua")], ['range', t("Chọn ngày…")]];
   const dateGrp = `<div class="grp"><span>${esc(t("Ngày ghi nhận"))}</span><div class="chips" id="fDate">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
       <div class="drange" id="fRange" ${f.dmode === 'range' ? '' : 'hidden'}><label><span>${esc(t("Từ ngày"))}</span><input type="date" id="fFrom" value="${f.dfrom}"></label><label><span>${esc(t("Đến ngày"))}</span><input type="date" id="fTo" value="${f.dto}"></label></div></div>`;
-  const owners = [...new Set(S.markers.map(m => (m.owner || '').trim()).filter(Boolean))].sort();
+  const owners = [...new Set(S.markers.map(m => (m.owner || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const chipGrp = (title, id, items, on, multi) => `<div class="grp"><span>${esc(title)}</span><div class="chips${multi ? ' multi' : ''}" id="${id}">${items.map(([k, l, dot]) => `<button class="chip lt ${on(k) ? 'on' : ''}" data-k="${esc(k)}">${dot ? `<i class="st-dot" style="background:${dot}"></i>` : ''}${esc(l)}</button>`).join('')}</div></div>`;
+  // trạng thái cụ thể: chỉ các bước của những loại đang có trong dự án
+  const presentCats = new Set(S.markers.map(m => m.cat)), stKeys = [];
+  for (const fl of [FLOW.VM, FLOW.PS, FLOW._]) if ((fl === FLOW._ ? CAT_KEYS.filter(c => !FLOW[c]) : CAT_KEYS.filter(c => FLOW[c] === fl)).some(c => presentCats.has(c))) stKeys.push(...fl);
+  const reps = fltReports();
   const creators = [...new Set(S.markers.map(m => m.by || '').filter(Boolean))].sort((a, b) => creatorName(a).localeCompare(creatorName(b)));
   const byGrp = creators.length ? `<div class="grp"><span>${esc(t("Người tạo"))}</span><select id="fBy"><option value="">${esc(t("Tất cả"))}</option>${creators.map(e => `<option value="${esc(e)}" ${f.by === e ? 'selected' : ''}>${esc(creatorName(e))}${e === Cloud.user?.email ? esc(t(" (tôi)")) : ''}</option>`).join('')}</select></div>` : '';
   const works = worksOf(S.project);
   const stepOpts = wid => { const w = works.find(x => x.id === wid); return `<option value="">${esc(t("Mọi bước"))}</option>` + (w ? w.steps.map(st => `<option value="${st.id}" ${f.step === st.id ? 'selected' : ''}>${esc(t("Chưa xong “{0}”", [st.name]))}</option>`).join('') : ''); };
   const workGrp = works.length ? `<div class="grp"><span>${esc(t("Công tác thi công (Hiện trạng)"))}</span><select id="fWork"><option value="">${esc(t("Tất cả"))}</option>${works.map(w => `<option value="${w.id}" ${f.work === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <select id="fStep" style="margin-top:6px" ${f.work ? '' : 'hidden'}>${stepOpts(f.work)}</select></div>` : '';
+  const ALL = [['', t("Tất cả")]];
+  const html = dwgGrp + workGrp +
+    `<div class="grp"><span>${esc(t("Loại ghi nhận"))}</span><div class="chips" id="fCats">${CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join('')}</div></div>` +
+    `<div class="grp"><span>${esc(t("Trạng thái"))}</span><div class="chips" id="fSt">${[['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${esc(l)}</button>`).join('')}</div></div>` +
+    (stKeys.length ? chipGrp(t("Bước trạng thái (chọn nhiều)"), 'fSts', stKeys.map(k => [k, t(ST[k].label), ST[k].color]), k => f.sts.includes(k), true) : '') +
+    chipGrp(t("Hạn xử lý"), 'fDue', [...ALL, ['over', t("Quá hạn")], ['soon', t("Đến hạn trong 7 ngày")], ['none', t("Chưa đặt hạn")]], k => f.due === k) +
+    dateGrp +
+    chipGrp(t("Phụ trách (chọn nhiều)"), 'fOwners', [['', t("Chưa giao phụ trách")], ...owners.map(o => [o, o])], k => f.owners.includes(k), true) +
+    byGrp +
+    `<div class="grp"><span>${esc(t("Báo cáo"))}</span><select id="fRep"><option value="">${esc(t("Tất cả"))}</option><option value="none" ${f.rep === 'none' ? 'selected' : ''}>${esc(t("Chưa xuất trong báo cáo nào"))}</option><option value="any" ${f.rep === 'any' ? 'selected' : ''}>${esc(t("Đã xuất trong báo cáo"))}</option>${reps.map(r => `<option value="r:${esc(r.id)}" ${f.rep === 'r:' + r.id ? 'selected' : ''}>${esc(rpRefLabel(r) + (r.t && r.no ? ' · ' + r.t : ''))}</option>`).join('')}</select></div>` +
+    chipGrp(t("Ảnh"), 'fPhoto', [...ALL, ['yes', t("Có ảnh")], ['no', t("Chưa có ảnh")]], k => f.photo === k);
   const res = await modal({
     title: t("Bộ lọc"), cls: 'fmodal',
-    html: dwgGrp + workGrp + t("<div class=\"grp\"><span>Loại ghi nhận</span><div class=\"chips\" id=\"fCats\">{0}</div></div>\n      <div class=\"grp\"><span>Trạng thái</span><div class=\"chips\" id=\"fSt\">{1}</div></div>\n      {4}<div class=\"grp\"><span>Phụ trách</span><select id=\"fOwner\"><option value=\"\">Tất cả</option>{2}</select></div>\n      <label class=\"ck\"><input type=\"checkbox\" id=\"fOver\" {3}><span>Chỉ điểm <b>quá hạn</b> xử lý</span></label>", [CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join(''), [['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${l}</button>`).join(''), owners.map(o => `<option ${f.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join(''), f.over ? 'checked' : '', dateGrp]).replace('<label class="ck">', byGrp + '<label class="ck">'),
+    html,
     buttons: [{ label: t("Bỏ lọc"), value: 'clear' }, { label: t("Áp dụng"), cls: 'primary', value: () => {
       let a = f.dmode === 'range' ? $('#fFrom').value : '', b = f.dmode === 'range' ? $('#fTo').value : '';
       if (a && b && a > b) [a, b] = [b, a]; // dates entered the wrong way round
       const work = $('#fWork')?.value || '';
-      return { ...f, owner: $('#fOwner').value, by: $('#fBy')?.value || '', over: $('#fOver').checked, dfrom: a, dto: b, work, step: work ? $('#fStep').value : '' };
+      return { ...f, by: $('#fBy')?.value || '', rep: $('#fRep').value, dfrom: a, dto: b, work, step: work ? $('#fStep').value : '' };
     } }],
     onOpen: b => {
       $('#fWork', b)?.addEventListener('change', e => { f.step = ''; $('#fStep', b).innerHTML = stepOpts(e.target.value); $('#fStep', b).hidden = !e.target.value; });
       b.querySelectorAll('#fDwgs button').forEach(x => x.onclick = () => { const w = x.dataset.w; f.dwgs = f.dwgs.includes(w) ? f.dwgs.filter(y => y !== w) : [...f.dwgs, w]; x.classList.toggle('on'); });
       b.querySelectorAll('#fCats button').forEach(x => x.onclick = () => { const c = x.dataset.c; f.cats = f.cats.includes(c) ? f.cats.filter(y => y !== c) : [...f.cats, c]; x.classList.toggle('on'); });
       b.querySelectorAll('#fSt button').forEach(x => x.onclick = () => { f.st = x.dataset.s; b.querySelectorAll('#fSt button').forEach(y => y.classList.toggle('on', y === x)); });
+      // v2.12: nhóm chọn nhiều (sts, owners) và chọn một (due, photo)
+      [['#fSts', 'sts'], ['#fOwners', 'owners']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
+      [['#fDue', 'due'], ['#fPhoto', 'photo']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
       b.querySelectorAll('#fDate button').forEach(x => x.onclick = () => {
         f.dmode = x.dataset.d; b.querySelectorAll('#fDate button').forEach(y => y.classList.toggle('on', y === x));
         $('#fRange').hidden = f.dmode !== 'range';
@@ -2357,11 +2400,19 @@ async function jumpToMarker(m) {
 /* ======================= v2.9: BẢNG QUẢN LÝ GHI CHÚ (toàn dự án) =======================
    Mỗi dòng: mã · ô vị trí cắt từ bản vẽ (có ký hiệu điểm) · ảnh · nội dung · trạng thái · phụ trách · hạn · nút Chi tiết.
    Sửa nhanh ngay trên dòng; chọn nhiều dòng để đổi trạng thái / phụ trách / hạn một lần. Lọc bằng bộ lọc của màn hình dự án. */
-const MG = { sel: new Set(), limit: 60, items: [], back: false, scroll: 0, dirty: false, io: null };
+/* v2.12: luôn nhóm theo bản vẽ (mọi kiểu sắp xếp – sắp xếp áp dụng trong từng nhóm), hoặc "Không nhóm" (nhớ ở localStorage pm.mgGroup).
+   Mở bảng: các nhóm THU GỌN hết (MG.open = nhóm đang mở). Khi đang tìm kiếm: nhóm có kết quả tự mở (MG.shut = nhóm người dùng đóng lại trong lúc tìm). */
+const MG = { sel: new Set(), limit: 60, items: [], back: false, scroll: 0, dirty: false, io: null, open: new Set(), shut: new Set(), q: '' };
+const mgGrouped = () => $('#mgGroup').value !== 'none';
+const mgIsOpen = id => MG.q ? !MG.shut.has(id) : MG.open.has(id);
+function mgToggle(id, on = !mgIsOpen(id)) {
+  if (MG.q) { if (on) MG.shut.delete(id); else MG.shut.add(id); }
+  else if (on) MG.open.add(id); else MG.open.delete(id);
+}
 const mgOpen = () => !$('#mgrPanel').hidden;
 function openMgr(keep = false) {
   if (!S.project) return;
-  if (!keep) { MG.sel.clear(); MG.limit = 60; MG.scroll = 0; $('#mgSearch').value = ''; }
+  if (!keep) { MG.sel.clear(); MG.limit = 60; MG.scroll = 0; $('#mgSearch').value = ''; MG.open.clear(); MG.shut.clear(); MG.q = ''; }
   $('#mgSub').textContent = S.project.name;
   $('#mgrPanel').hidden = false;
   pushLayer('mgr', () => { $('#mgrPanel').hidden = true; $('#mgBulk').hidden = true; if ($('#project').classList.contains('active')) renderProject(); });
@@ -2371,19 +2422,27 @@ function openMgr(keep = false) {
 function mgSortKey() { try { const v = localStorage.getItem('pm.mgSort'); return LIST_SORTS[v] ? v : 'code'; } catch { return 'code'; } }
 $('#mgSort').value = mgSortKey();
 $('#mgSort').onchange = () => { try { localStorage.setItem('pm.mgSort', $('#mgSort').value); } catch {} MG.limit = 60; renderMgr(); };
-$('#mgSearch').addEventListener('input', () => { MG.limit = 60; renderMgr(); });
+$('#mgSearch').addEventListener('input', () => { MG.limit = 60; MG.shut.clear(); renderMgr(); });
+try { const g = localStorage.getItem('pm.mgGroup'); if (g === 'none') $('#mgGroup').value = 'none'; } catch {}
+$('#mgGroup').onchange = () => { try { localStorage.setItem('pm.mgGroup', $('#mgGroup').value); } catch {} MG.limit = 60; renderMgr(); };
+$('#mgFold').onclick = () => {
+  const ids = [...new Set(MG.items.map(m => m.drawingId))], anyOpen = ids.some(mgIsOpen);
+  ids.forEach(id => mgToggle(id, !anyOpen)); MG.limit = 60; renderMgr();
+};
 $('#mgClose').onclick = () => closeLayer('mgr');
 $('#mgFilter').onclick = () => openFilter(true);
 $('#pjMgr').onclick = () => openMgr();
 function mgFiltered() {
   const q = $('#mgSearch').value.trim().toLowerCase(), sk = LIST_SORTS[$('#mgSort').value] ? $('#mgSort').value : 'code';
   const dOrd = id => S.drawings.findIndex(d => d.id === id);
-  const sorter = sk === 'code' ? (a, b) => dOrd(a.drawingId) - dOrd(b.drawingId) || a.page - b.page || codeCmp(a, b) : LIST_SORTS[sk];
+  const inner = sk === 'code' ? (a, b) => a.page - b.page || codeCmp(a, b) : LIST_SORTS[sk];
+  const gOrd = id => { const i = dOrd(id); return i < 0 ? 1e9 : i; }; // bản vẽ chưa tải về: cuối
+  const sorter = mgGrouped() || sk === 'code' ? (a, b) => gOrd(a.drawingId) - gOrd(b.drawingId) || inner(a, b) : inner;
   return { sk, ms: S.markers.filter(passProj).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)).sort(sorter) };
 }
 function renderMgr() {
   if (!mgOpen() || !S.project) return;
-  if ($('#mgrPanel').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select,textarea')) { MG.dirty = true; return; } // đang gõ: vẽ lại sau
+  if ($('#mgList').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select,textarea')) { MG.dirty = true; return; } // đang gõ trên một dòng: vẽ lại sau (v2.12: ô sắp xếp / nhóm ở thanh công cụ không chặn)
   MG.dirty = false;
   const { sk, ms } = mgFiltered(), all = S.markers;
   MG.items = ms;
@@ -2394,17 +2453,26 @@ function renderMgr() {
   const box = $('#mgList'); box.innerHTML = '';
   MG.io?.disconnect();
   MG.io = 'IntersectionObserver' in window ? new IntersectionObserver(ents => ents.forEach(e => { if (e.isIntersecting) { MG.io.unobserve(e.target); const m = S.markers.find(x => x.id === e.target.dataset.crop); if (m) needCrop(m); } }), { root: $('#mgWrap'), rootMargin: '400px' }) : null;
-  if (!ms.length) { box.innerHTML = `<div class="empty"><p>${all.length ? t("Không có điểm phù hợp.") : t("Chưa có điểm ghi nhận nào.<br>Bấm “Đánh dấu”, chọn loại rồi chạm/kéo trên bản vẽ.")}</p></div>`; mgBulkUI(); return; }
-  const frag = document.createDocumentFragment(); let lastDwg = null;
-  ms.slice(0, MG.limit).forEach(m => {
-    if (sk === 'code' && m.drawingId !== lastDwg) {
-      lastDwg = m.drawingId; const g = document.createElement('div'); g.className = 'mg-grp';
-      g.textContent = `${dwgName(m.drawingId) || t("(bản vẽ chưa tải về)")} (${ms.filter(x => x.drawingId === m.drawingId).length})`; frag.appendChild(g);
+  if (!ms.length) { box.innerHTML = `<div class="empty"><p>${all.length ? t("Không có điểm phù hợp.") : t("Chưa có điểm ghi nhận nào.<br>Bấm “Đánh dấu”, chọn loại rồi chạm/kéo trên bản vẽ.")}</p></div>`; $('#mgFold').hidden = true; mgBulkUI(); return; }
+  const frag = document.createDocumentFragment(), grouped = mgGrouped();
+  $('#mgWrap').style.setProperty('--mgHeadH', ($('#mgWrap .mg-head').offsetHeight || 0) + 'px'); // tiêu đề nhóm dính ngay dưới hàng tiêu đề cột (laptop)
+  MG.q = $('#mgSearch').value.trim();
+  let shown = 0, hidden = 0;
+  if (grouped) {
+    const groups = new Map(); ms.forEach(m => { if (!groups.has(m.drawingId)) groups.set(m.drawingId, []); groups.get(m.drawingId).push(m); });
+    for (const [id, list] of groups) {
+      const on = mgIsOpen(id); frag.appendChild(mgGroupHead(id, list, on));
+      if (!on) continue;
+      for (const m of list) { if (shown < MG.limit) { frag.appendChild(mgRow(m)); shown++; } else hidden++; }
     }
-    frag.appendChild(mgRow(m));
-  });
-  if (ms.length > MG.limit) {
-    const more = document.createElement('button'); more.className = 'mg-more'; more.textContent = t("Hiện thêm ({0} điểm nữa)", [ms.length - MG.limit]);
+    const anyOpen = [...groups.keys()].some(mgIsOpen);
+    $('#mgFold').hidden = false; $('#mgFold').textContent = anyOpen ? t("Thu gọn tất cả") : t("Mở tất cả");
+  } else {
+    $('#mgFold').hidden = true;
+    ms.forEach(m => { if (shown < MG.limit) { frag.appendChild(mgRow(m)); shown++; } else hidden++; });
+  }
+  if (hidden) {
+    const more = document.createElement('button'); more.className = 'mg-more'; more.textContent = t("Hiện thêm ({0} điểm nữa)", [hidden]);
     more.onclick = () => { MG.limit += 100; MG.scroll = $('#mgWrap').scrollTop; renderMgr(); $('#mgWrap').scrollTop = MG.scroll; };
     frag.appendChild(more);
   }
@@ -2412,6 +2480,24 @@ function renderMgr() {
   box.querySelectorAll('[data-crop]').forEach(el => { if (MG.io) MG.io.observe(el); else { const m = S.markers.find(x => x.id === el.dataset.crop); if (m) needCrop(m); } });
   mgBulkUI();
 }
+/** dòng tiêu đề nhóm: ô chọn cả nhóm · mũi tên · tên bản vẽ · số điểm / chưa xong / quá hạn. Chạm để thu gọn / mở. */
+function mgGroupHead(id, list, on) {
+  const el = document.createElement('div'), open = list.filter(m => !isClosed(m)).length, over = list.filter(isOverdue).length;
+  const nSel = list.filter(m => MG.sel.has(m.id)).length;
+  el.className = 'mg-grp' + (on ? ' open' : ''); el.dataset.g = id;
+  el.innerHTML = `<label class="mg-gck"><input type="checkbox" data-gsel ${nSel && nSel === list.length ? 'checked' : ''} aria-label="${esc(t("Chọn cả bản vẽ"))}"></label>
+    <button class="mg-gt" data-gtog aria-expanded="${on}"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <b>${esc(dwgName(id) || t("(bản vẽ chưa tải về)"))}</b>
+    <span class="mg-gn">${esc(t("{0} điểm", [list.length]))}${open ? ' · ' + esc(t("{0} chưa xong", [open])) : ''}${over ? ` · <em>${esc(t("{0} quá hạn", [over]))}</em>` : ''}</span></button>`;
+  const ck = el.querySelector('[data-gsel]'); ck.indeterminate = nSel > 0 && nSel < list.length;
+  return el;
+}
+$('#mgList').addEventListener('click', e => {
+  const g = e.target.closest('.mg-grp'); if (!g || !e.target.closest('[data-gtog]')) return;
+  mgToggle(g.dataset.g); MG.scroll = $('#mgWrap').scrollTop; renderMgr();
+  // thu gọn khi đang cuộn sâu: kéo tiêu đề nhóm về trong tầm nhìn
+  const h = $(`#mgList .mg-grp[data-g="${CSS.escape(g.dataset.g)}"]`); if (h && h.getBoundingClientRect().top < $('#mgWrap').getBoundingClientRect().top) h.scrollIntoView({ block: 'start' });
+});
 function mgRow(m) {
   const st = stOf(m), ed = Cloud.canEditMark(m), wp = workProg(m), el = document.createElement('div');
   el.className = 'mg-row' + (MG.sel.has(m.id) ? ' picked' : ''); el.dataset.id = m.id; el.style.setProperty('--c', st.color);
@@ -2465,6 +2551,11 @@ $('#mgList').addEventListener('click', async e => {
   }
 });
 $('#mgList').addEventListener('change', async e => {
+  if (e.target.matches('[data-gsel]')) { // chọn / bỏ chọn cả nhóm (gồm cả điểm đang thu gọn)
+    const id = e.target.closest('.mg-grp').dataset.g;
+    MG.items.filter(m => m.drawingId === id).forEach(m => e.target.checked ? MG.sel.add(m.id) : MG.sel.delete(m.id));
+    MG.scroll = $('#mgWrap').scrollTop; renderMgr(); $('#mgWrap').scrollTop = MG.scroll; return;
+  }
   const row = e.target.closest('.mg-row'); if (!row) return;
   const m = S.markers.find(x => x.id === row.dataset.id); if (!m) return;
   if (e.target.matches('[data-sel]')) { if (e.target.checked) MG.sel.add(m.id); else MG.sel.delete(m.id); row.classList.toggle('picked', e.target.checked); mgBulkUI(); return; }
@@ -2490,6 +2581,10 @@ function mgBulkUI() {
   $('#mgBulk').hidden = !n || !mgOpen();
   $('#mgSelN').textContent = t("Đã chọn {0} điểm", [n]);
   const all = $('#mgAll'); all.checked = !!shown && MG.items.every(m => MG.sel.has(m.id)); all.indeterminate = !all.checked && MG.items.some(m => MG.sel.has(m.id));
+  $('#mgList').querySelectorAll('.mg-grp [data-gsel]').forEach(ck => { // v2.12: ô chọn của nhóm
+    const id = ck.closest('.mg-grp').dataset.g, l = MG.items.filter(m => m.drawingId === id), n = l.filter(m => MG.sel.has(m.id)).length;
+    ck.checked = !!l.length && n === l.length; ck.indeterminate = n > 0 && n < l.length;
+  });
 }
 $('#mgAll').onchange = e => { MG.items.forEach(m => e.target.checked ? MG.sel.add(m.id) : MG.sel.delete(m.id)); renderMgr(); };
 $('#mgBClear').onclick = () => { MG.sel.clear(); renderMgr(); };

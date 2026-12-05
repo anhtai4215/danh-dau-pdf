@@ -580,7 +580,21 @@ button.cat-stat:active{background:#f1f5f9}
 .mg-wrap{flex:1;overflow:auto;-webkit-overflow-scrolling:touch}
 .mg-head{display:none}
 .mg-list{padding:8px calc(10px + var(--sar)) calc(90px + var(--sab)) calc(10px + var(--sal))}
-.mg-grp{font-size:12.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:12px 4px 6px}
+/* v2.12: tiêu đề nhóm theo bản vẽ – dính trên đầu khi cuộn, chạm để thu gọn / mở */
+.mg-grp{position:sticky;top:var(--mgHeadH,0px);z-index:1;display:flex;align-items:center;gap:8px;background:#e8eef6;border:1px solid #d5deea;border-radius:12px;
+  padding:4px 10px 4px 12px;margin:0 0 8px;min-height:48px}
+.mg-grp.open{background:#dbe7f5;border-color:#bfd0e6}
+.mg-gck{display:flex;align-items:center;cursor:pointer;flex:none}
+.mg-gck input{width:20px;height:20px;accent-color:var(--pri);margin:0;cursor:pointer}
+.mg-gt{flex:1;min-width:0;display:flex;align-items:center;gap:8px;text-align:left;padding:8px 0;color:#0f172a;flex-wrap:wrap}
+.mg-gt .chev{width:18px;height:18px;flex:none;color:#475569;transition:transform .15s}
+.mg-grp.open .chev{transform:rotate(90deg)}
+.mg-gt b{font-size:14.5px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mg-gn{font-size:12.5px;color:#475569;white-space:nowrap}
+.mg-gn em{font-style:normal;color:#dc2626;font-weight:700}
+.mg-trow .mg-grow{margin-top:0;flex:0 1 230px}
+.mg-fold{flex:none;font-size:13px;white-space:nowrap}
+.fmodal .st-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;flex:none}
 .mg-row{display:grid;grid-template-columns:28px 1fr 1fr auto;gap:8px 10px;align-items:start;background:#fff;border-radius:14px;padding:10px;margin-bottom:8px;
   box-shadow:0 1px 2px rgba(15,23,42,.06);border-left:5px solid var(--c,#94a3b8);
   grid-template-areas:"ck code code go" "txt txt txt txt" "loc loc ph ph" "st st st st" "own own due due"}
@@ -690,3 +704,8 @@ button.cat-stat:active{background:#f1f5f9}
 .menu .menu-info{margin:2px 6px 6px;padding:8px 10px;border-radius:10px;background:#f8fafc;color:#475569;font-size:13.5px;line-height:1.45;white-space:pre-line}
 .rp-card label.ck.rp-mark span small{display:block;color:var(--muted);font-weight:400;font-size:13px;margin-top:3px;line-height:1.4}
 .rp-internal{margin:6px 0 4px;padding:9px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:13.5px;line-height:1.45}
+/* v2.12: điện thoại – ô Sắp xếp và ô Nhóm nằm cùng một hàng */
+@media (max-width:1099px){
+  .mg-trow .lp-sortrow,.mg-trow .mg-grow{flex:1 1 150px;min-width:0}
+  .mg-trow .lp-sortrow select{min-width:0;width:100%;text-overflow:ellipsis}
+}
