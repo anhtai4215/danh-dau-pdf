@@ -722,6 +722,17 @@ button.cat-stat:active{background:#f1f5f9}
 .team-row .tm-lbl{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin-bottom:4px}
 .tm-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .tm-chips::-webkit-scrollbar{display:none}
+/* v2.13.1: nhiều đội – nút ‹ › hai đầu + thanh trượt tự vẽ bên dưới (chỉ hiện khi không đủ chỗ) */
+.tm-wrap{display:flex;align-items:center;gap:4px}
+.tm-wrap .tm-chips{flex:1;min-width:0}
+.tm-arr{display:none;flex:none;width:30px;height:34px;border-radius:10px;background:#f1f5f9;color:#334155;font-size:22px;font-weight:700;line-height:1}
+.tm-wrap.over .tm-arr{display:grid;place-items:center}
+.tm-arr:disabled{opacity:.3}
+.tm-bar{position:relative;height:14px;margin:4px 34px 0;cursor:pointer;touch-action:none}
+.tm-bar::before{content:'';position:absolute;left:0;right:0;top:5px;height:4px;border-radius:2px;background:#e2e8f0}
+.tm-bar i{position:absolute;top:3px;height:8px;border-radius:4px;background:#64748b;cursor:grab}
+.tm-bar:active i{background:#334155}
+.tm-bar[hidden]{display:none}
 .tm-chip{flex:none;height:34px;padding:0 12px;border-radius:17px;border:1.5px solid var(--line);background:#fff;font-size:13.5px;font-weight:600;color:#334155;display:flex;align-items:center;gap:6px}
 .tm-chip.on{border-color:var(--c,#334155);background:color-mix(in srgb,var(--c,#334155) 14%,#fff);color:#0f172a;box-shadow:inset 0 0 0 1px var(--c,#334155)}
 .tm-chip.none.on{--c:#64748b}

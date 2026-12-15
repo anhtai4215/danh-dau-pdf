@@ -953,7 +953,9 @@ const D = { en: {
 "Lớn": "Large",
 "Giao đội…": "Assign crew…",
 "Tô màu theo đội": "Colour by crew",
-"Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "Symbol core in the assigned crew's colour, outer ring per step, orange dot when another crew worked."
+"Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "Symbol core in the assigned crew's colour, outer ring per step, orange dot when another crew worked.",
+"Lùi": "Back",
+"Tới": "Forward"
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -1907,7 +1909,9 @@ const D = { en: {
 "Lớn": "大",
 "Giao đội…": "分配班组…",
 "Tô màu theo đội": "按班组着色",
-"Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "符号中心为负责班组颜色，外圈按步骤显示，有其他班组施工时显示橙点。"
+"Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "符号中心为负责班组颜色，外圈按步骤显示，有其他班组施工时显示橙点。",
+"Lùi": "向左",
+"Tới": "向右"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

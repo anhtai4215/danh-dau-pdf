@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.13.0';
+const APP_VERSION = '2.13.1';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1961,8 +1961,37 @@ function paintTeam(m) {
   if (row.hidden) { row.innerHTML = ''; return; }
   const mt = markTeam(m), ed = Cloud.canEditMark(m);
   const items = all.filter(x => !x.off || x.id === mt);
-  row.innerHTML = `<span class="tm-lbl">${esc(t("Đội phụ trách"))}</span><div class="tm-chips">${items.map(x => `<button class="tm-chip ${x.id === mt ? 'on' : ''}" data-t="${x.id}" style="--c:${x.color}" ${ed ? '' : 'disabled'}>${teamDot(x.id, 10)}${esc(x.name)}</button>`).join('')}<button class="tm-chip none ${mt ? '' : 'on'}" data-t="" ${ed ? '' : 'disabled'}>${teamDot('', 10)}${esc(t("Chưa giao"))}</button></div>`;
+  row.innerHTML = `<span class="tm-lbl">${esc(t("Đội phụ trách"))}</span><div class="tm-wrap"><button class="tm-arr l" aria-label="${esc(t("Lùi"))}">‹</button><div class="tm-chips">${items.map(x => `<button class="tm-chip ${x.id === mt ? 'on' : ''}" data-t="${x.id}" style="--c:${x.color}" ${ed ? '' : 'disabled'}>${teamDot(x.id, 10)}${esc(x.name)}</button>`).join('')}<button class="tm-chip none ${mt ? '' : 'on'}" data-t="" ${ed ? '' : 'disabled'}>${teamDot('', 10)}${esc(t("Chưa giao"))}</button></div><button class="tm-arr r" aria-label="${esc(t("Tới"))}">›</button></div><div class="tm-bar"><i></i></div>`;
   row.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setMarkTeam(m, b.dataset.t));
+  // v2.13.1: nhiều đội – có thanh cuộn ngang trên máy tính (kéo chuột / lăn chuột), giữ vị trí cuộn và đưa đội đang chọn vào tầm nhìn
+  const box = $('.tm-chips', row); dragScroll(box);
+  if (m.id === paintTeam.mid) box.scrollLeft = paintTeam.sl || 0;
+  const on = $('.tm-chip.on', box);
+  if (on && (on.offsetLeft < box.scrollLeft || on.offsetLeft + on.offsetWidth > box.scrollLeft + box.clientWidth)) box.scrollLeft = on.offsetLeft - 8;
+  paintTeam.mid = m.id;
+  // thanh trượt tự vẽ (hiện cả trên máy tính lẫn điện thoại khi có nhiều đội): kéo nút trượt, chạm rãnh hoặc bấm ‹ › để xem các đội
+  const bar = $('.tm-bar', row), th = $('i', bar), wrap = $('.tm-wrap', row);
+  const sync = () => {
+    const over = box.scrollWidth > box.clientWidth + 1, max = box.scrollWidth - box.clientWidth;
+    bar.hidden = !over; wrap.classList.toggle('over', over);
+    if (!over) return;
+    const w = Math.max(24, bar.clientWidth * box.clientWidth / box.scrollWidth);
+    th.style.width = w + 'px'; th.style.left = ((bar.clientWidth - w) * box.scrollLeft / max) + 'px';
+    $('.tm-arr.l', row).disabled = box.scrollLeft <= 1; $('.tm-arr.r', row).disabled = box.scrollLeft >= max - 1;
+  };
+  box.addEventListener('scroll', () => { paintTeam.sl = box.scrollLeft; sync(); });
+  $('.tm-arr.l', row).onclick = () => box.scrollBy({ left: -box.clientWidth * 0.7, behavior: 'smooth' });
+  $('.tm-arr.r', row).onclick = () => box.scrollBy({ left: box.clientWidth * 0.7, behavior: 'smooth' });
+  bar.addEventListener('pointerdown', e => {
+    e.preventDefault(); bar.setPointerCapture(e.pointerId);
+    const r = bar.getBoundingClientRect(), w = th.offsetWidth, max = box.scrollWidth - box.clientWidth;
+    const onTh = e.target === th, off = onTh ? e.clientX - r.left - th.offsetLeft : w / 2;
+    const go = x => { box.scrollLeft = clamp((x - r.left - off) / Math.max(1, r.width - w), 0, 1) * max; };
+    if (!onTh) go(e.clientX);
+    const mv = ev => go(ev.clientX), up = () => { bar.removeEventListener('pointermove', mv); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up); };
+    bar.addEventListener('pointermove', mv); bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+  });
+  requestAnimationFrame(sync);
 }
 /** Bỏ tick bước stepId và mọi bước sau nó. */
 async function untickStep(m, stepId) {

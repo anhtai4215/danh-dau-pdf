@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.13.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.13.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,9 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Bản 2.13.1 – hàng chọn đội có thanh trượt
+- Thẻ điểm Hiện trạng: khi có nhiều đội không đủ chỗ, hàng *Đội phụ trách* có nút **‹ ›** hai đầu và **thanh trượt** bên dưới (kéo, chạm rãnh, lăn chuột hoặc kéo hàng chip bằng chuột). Đội đang chọn luôn được đưa vào tầm nhìn.
 
 ## Có gì mới trong bản 2.13.0 – Đội thi công theo màu (Hiện trạng) + cỡ ký hiệu khi phóng to/thu nhỏ
 - **Khai báo đội** (chỉ Quản lý dự án): menu ⋮ của bản vẽ → **Đội thi công** → *+ Thêm đội*, đặt tên, chạm chấm màu để đổi màu. Đội đã dùng thì chỉ *Ngừng dùng* (dữ liệu cũ giữ nguyên).
