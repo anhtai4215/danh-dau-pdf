@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.13.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -93,6 +93,39 @@ function stepStatus(m) {
   return old !== m.status;
 }
 const lastWorkKey = () => 'pm.lastWork.' + (S.project?.id || '');
+/* ---------- v2.13: đội thi công theo màu – chỉ cho loại Hiện trạng ----------
+   project.teams = [{ id, name, color, off }] – chỉ Quản lý dự án sửa (đồng bộ như works).
+   m.team = id đội phụ trách điểm ('' = chưa giao; không xóa trường để máy khác ghi đè được).
+   m.steps[sid].team = đội làm bước đó, ghi lúc tick (mặc định = đội phụ trách). Bước cũ chưa ghi đội → coi là đội phụ trách.
+   Điểm có bước do đội khác (≠ đội phụ trách) làm → chấm cam, dòng nhắc vàng, bộ lọc "Có đội khác làm". */
+const TEAM_COLORS = ['#2563eb', '#9333ea', '#ea580c', '#0d9488', '#db2777', '#854d0e', '#0891b2', '#65a30d', '#475569', '#be123c'];
+const OTHER_COL = '#f97316', NOTEAM_COL = '#94a3b8';
+const teamsOf = p => Array.isArray(p?.teams) ? p.teams : [];
+const activeTeams = p => teamsOf(p).filter(x => !x.off);
+const teamById = id => id ? teamsOf(S.project).find(x => x.id === id) || null : null;
+const teamName = id => id ? teamById(id)?.name || '?' : '';
+const teamColor = id => teamById(id)?.color || NOTEAM_COL;
+const markTeam = m => m?.cat === WORK_CAT && m.team ? m.team : '';
+/** đội làm bước sid ('' = chưa rõ); bước chưa tick → '' */
+const stepTeam = (m, sid) => { const d = m?.steps?.[sid]; return !d ? '' : (d.team ?? markTeam(m)) || ''; };
+/** các bước đã tick do đội khác đội phụ trách làm (chỉ tính khi điểm đã giao đội) */
+function otherSteps(m) {
+  const p = workProg(m), mt = markTeam(m); if (!p || !mt) return [];
+  return p.w.steps.filter(s => { const x = stepTeam(m, s.id); return x && x !== mt; });
+}
+const hasOther = m => otherSteps(m).length > 0;
+/** mọi đội liên quan tới điểm: phụ trách + đội làm từng bước */
+function teamsIn(m) {
+  const set = new Set(), mt = markTeam(m); if (mt) set.add(mt);
+  const p = workProg(m); if (p) p.w.steps.forEach(s => { const x = stepTeam(m, s.id); if (x) set.add(x); });
+  return [...set];
+}
+const lastTeamKey = () => 'pm.lastTeam.' + (S.project?.id || '');
+const teamDot = (id, sz = 10) => `<i class="tm-dot" style="width:${sz}px;height:${sz}px;background:${id ? teamColor(id) : '#fff'};${id ? '' : 'border:1.5px dashed #64748b;'}"></i>`;
+/** chip tên đội (html) */
+const teamPill = (id, cls = '') => `<span class="tm-pill ${cls}">${teamDot(id, 9)}${esc(id ? teamName(id) : t("Chưa giao đội"))}</span>`;
+/** chuẩn hóa tên để so khớp "Đội 1" (không phân biệt hoa thường, khoảng trắng thừa) */
+const normName = s => String(s || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 function mapStatus(oldSt, newCat) {
   const fl = flowOf(newCat);
   if (fl.includes(oldSt)) return oldSt;
@@ -132,6 +165,27 @@ function symbolInner(cat, color, label, r = 13, cx = 0, cy = 0) {
   return `<g transform="translate(${cx} ${cy})"><path d="${shapeD(shp, r)}" fill="${color}" stroke="#fff" stroke-width="${(r * 0.19).toFixed(1)}" stroke-linejoin="round"/>` +
     (shp === 'dcircle' ? `<circle r="${r * 0.7}" fill="none" stroke="#fff" stroke-width="${(r * 0.12).toFixed(1)}"/>` : '') +
     `<text y="${r * glyphDy(shp)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${fs.toFixed(1)}" font-weight="800" fill="#fff">${esc(label)}</text></g>`;
+}
+/** v2.13: ký hiệu Hiện trạng khi tô theo đội – lõi lục giác màu đội phụ trách (chưa giao: trắng viền đứt),
+    vòng ngoài chia đoạn theo bước, mỗi đoạn màu đội đã làm (xám = chưa làm), chấm cam = có bước do đội khác làm. */
+function teamSymbol(m, label, r = 13, cx = 0, cy = 0) {
+  const mt = markTeam(m), p = workProg(m), f = v => +v.toFixed(2);
+  let ring = '';
+  if (p && p.total) {
+    const R = r * 1.42, sw = r * 0.36, n = p.total, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
+    ring += `<circle r="${f(R)}" fill="none" stroke="#fff" stroke-width="${f(sw + r * 0.22)}"/>`;
+    p.w.steps.forEach((s, i) => {
+      const tm = stepTeam(m, s.id), col = m.steps?.[s.id] ? (tm ? teamColor(tm) : '#334155') : '#cbd5e1';
+      if (n === 1) { ring += `<circle r="${f(R)}" fill="none" stroke="${col}" stroke-width="${f(sw)}"/>`; return; }
+      const a0 = -Math.PI / 2 + i * 2 * Math.PI / n + gap / 2, a1 = -Math.PI / 2 + (i + 1) * 2 * Math.PI / n - gap / 2;
+      ring += `<path d="M ${f(R * Math.cos(a0))} ${f(R * Math.sin(a0))} A ${f(R)} ${f(R)} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${f(R * Math.cos(a1))} ${f(R * Math.sin(a1))}" fill="none" stroke="${col}" stroke-width="${f(sw)}"/>`;
+    });
+  }
+  const fs = label.length > 2 ? r * 0.74 : label.length > 1 ? r * 0.9 : r * 1.0;
+  const core = `<path d="${shapeD('hexagon', r)}" fill="${mt ? teamColor(mt) : '#fff'}" stroke="${mt ? '#fff' : '#64748b'}" stroke-width="${(r * (mt ? 0.19 : 0.13)).toFixed(1)}" ${mt ? '' : `stroke-dasharray="${f(r * 0.3)} ${f(r * 0.2)}"`} stroke-linejoin="round"/>` +
+    `<text text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${fs.toFixed(1)}" font-weight="800" fill="${mt ? '#fff' : '#334155'}">${esc(label)}</text>`;
+  const dot = hasOther(m) ? `<circle cx="${f(r * 1.12)}" cy="${f(-r * 1.12)}" r="${f(r * 0.42)}" fill="${OTHER_COL}" stroke="#fff" stroke-width="${f(r * 0.14)}"/>` : '';
+  return `<g transform="translate(${cx} ${cy})">${ring}${core}${dot}</g>`;
 }
 const catIcon = (cat, color = '#64748b', cls = 'cat-ic') => `<svg class="${cls}" viewBox="-17 -17 34 34">${symbolInner(cat, color, CATS[cat].glyph, 12.5)}</svg>`;
 
@@ -437,14 +491,19 @@ function clearURLCache() { urlCache.forEach(u => URL.revokeObjectURL(u)); urlCac
 function showScreen(id) { document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id)); }
 
 /* ======================= STATE ======================= */
+const MK_SIZES_KEYS = ['s', 'm', 'l'];
 const S = {
   project: null, drawings: [], markers: [], photos: new Map(),
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' },
+  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' },
   sel: null, // v2.7: Set id bản vẽ đang chọn ở màn hình dự án (null = không ở chế độ chọn)
 };
+S.mkSize = 'm';
+try { S.mkSize = MK_SIZES_KEYS.includes(localStorage.getItem('pm.mksize')) ? localStorage.getItem('pm.mksize') : 'm'; } catch {}
+try { S.colorBy = localStorage.getItem('pm.colorBy') === 'team' ? 'team' : 'st'; S.legMin = localStorage.getItem('pm.legMin') === '1'; } catch {}
+S.teamSolo = null;
 try { S.showThumbs = localStorage.getItem('pm.thumbs') === '1'; const t = JSON.parse(localStorage.getItem('pm.tool') || 'null'); if (t && CATS[t.cat] && KINDS[t.kind]) S.tool = t; } catch {}
 const dwgName = id => S.drawings.find(d => d.id === id)?.name || '';
 /** display name of whoever created marks (email in the data; the name they had in Google) */
@@ -846,6 +905,111 @@ async function worksDialog() {
   if (S.base) { renderMarks(); updateCounts(); }
   if ($('#project').classList.contains('active')) renderProject();
 }
+/* ---------- v2.13: khai báo đội thi công (chỉ Quản lý dự án) ---------- */
+const TITLE_TEAM_RE = /^(đội|tổ)\s+\S.{0,24}$/iu;
+async function teamsDialog() {
+  const P = S.project; if (!P) return;
+  const can = Cloud.canEditWorks(P.id);
+  const list = JSON.parse(JSON.stringify(teamsOf(P)));
+  if (!can && !list.length) { toast(t("Dự án chưa có đội thi công nào – nhờ Quản lý dự án khai báo")); return; }
+  const usedBy = id => S.markers.filter(m => m.cat === WORK_CAT && (markTeam(m) === id || teamsIn(m).includes(id))).length;
+  // điểm Hiện trạng có tiêu đề kiểu "Đội 1", "Tổ kính" mà chưa giao đội → đề nghị chuyển thành đội (giữ nguyên tiêu đề)
+  const titleGroups = () => {
+    const g = new Map();
+    for (const m of S.markers) {
+      if (m.cat !== WORK_CAT || markTeam(m) || !TITLE_TEAM_RE.test((m.title || '').trim())) continue;
+      const k = normName(m.title); if (!g.has(k)) g.set(k, { name: m.title.trim().replace(/\s+/g, ' '), ms: [] }); g.get(k).ms.push(m);
+    }
+    return [...g.values()];
+  };
+  const groups = can ? titleGroups() : [];
+  let conv = false, pick = -1; // pick: đang chọn màu cho đội thứ pick
+  const nextColor = () => TEAM_COLORS.find(c => !list.some(x => x.color === c)) || TEAM_COLORS[list.length % TEAM_COLORS.length];
+  const render = box => {
+    box.innerHTML = `<p class="hint-txt">${esc(can ? t("Giao đội cho từng điểm Hiện trạng. Khi tick bước, app tự ghi đội làm bước đó (mặc định là đội phụ trách). Trên bản vẽ bấm nút bảng màu để tô theo đội.") : t("Chỉ Quản lý dự án được sửa danh sách này."))}</p>` +
+      (groups.length ? `<div class="tm-conv"><label><input type="checkbox" id="tmConv" ${conv ? 'checked' : ''}> ${esc(t("Chuyển tiêu đề thành đội: {0}", [groups.map(g => `${g.name} (${g.ms.length})`).join(', ')]))}</label><small>${esc(t("Các điểm có tiêu đề đó được giao đúng đội; tiêu đề giữ nguyên."))}</small></div>` : '') +
+      list.map((x, i) => {
+        const n = usedBy(x.id);
+        return `<div class="tm-card ${x.off ? 'off' : ''}" data-i="${i}">
+          <button class="tm-sw" data-act="color" style="background:${x.color}" aria-label="${esc(t("Đổi màu"))}" ${can ? '' : 'disabled'}></button>
+          ${can ? `<input type="text" class="tm-name" value="${esc(x.name)}" placeholder="${esc(t("Tên đội"))}">` : `<span class="ro-name">${esc(x.name)}</span>`}
+          <span class="wk-use">${esc(n ? t("{0} vị trí", [n]) : t("chưa dùng"))}</span>
+          ${can ? (n ? `<button class="wk-sm" data-act="off">${esc(x.off ? t("Dùng lại") : t("Ngừng dùng"))}</button>` : `<button class="wk-ib del" data-act="del" aria-label="${esc(t("Xóa đội"))}">✕</button>`) : ''}
+        </div>` + (pick === i ? `<div class="tm-pal">${TEAM_COLORS.map(c => `<button data-c="${c}" style="background:${c}" class="${c === x.color ? 'on' : ''}" aria-label="${c}"></button>`).join('')}</div>` : '');
+      }).join('') + (can ? `<button class="wk-add" data-act="add">${esc(t("+ Thêm đội"))}</button>` : '');
+    $('#tmConv', box)?.addEventListener('change', e => { conv = e.target.checked; });
+    box.querySelectorAll('.tm-name').forEach(i => i.oninput = () => { list[+i.closest('.tm-card').dataset.i].name = i.value; });
+    box.querySelectorAll('.tm-pal button').forEach(b => b.onclick = () => { list[pick].color = b.dataset.c; pick = -1; render(box); });
+    box.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+      const i = +(b.closest('.tm-card')?.dataset.i ?? -1); let focus = null;
+      switch (b.dataset.act) {
+        case 'add': list.push({ id: uid(), name: '', color: nextColor() }); focus = `.tm-card[data-i="${list.length - 1}"] .tm-name`; pick = -1; break;
+        case 'color': pick = pick === i ? -1 : i; break;
+        case 'off': list[i].off = !list[i].off; break;
+        case 'del': list.splice(i, 1); pick = -1; break;
+      }
+      render(box); if (focus) $(focus, box)?.focus();
+    });
+  };
+  const res = await modal({ title: t("Đội thi công"), cls: 'wk-dlg', html: '', onOpen: b => render(b),
+    buttons: can ? [{ label: t("Hủy"), value: null }, { label: t("Lưu"), cls: 'primary', value: 'save' }] : [{ label: t("Đóng"), value: null }] });
+  if (res !== 'save' || !can) return;
+  const clean = [];
+  list.forEach((x, i) => {
+    const name = (x.name || '').trim().replace(/\s+/g, ' ');
+    if (!name && !usedBy(x.id)) return;
+    const o = { id: x.id, name: name || t("Đội {0}", [i + 1]), color: x.color || TEAM_COLORS[i % TEAM_COLORS.length] };
+    if (x.off) o.off = true;
+    clean.push(o);
+  });
+  let nConv = 0;
+  if (conv) for (const g of groups) {
+    let tm = clean.find(x => normName(x.name) === normName(g.name));
+    if (!tm) { tm = { id: uid(), name: g.name, color: TEAM_COLORS.find(c => !clean.some(x => x.color === c)) || TEAM_COLORS[clean.length % TEAM_COLORS.length] }; clean.push(tm); }
+    g.tm = tm;
+  }
+  P.teams = clean; P.updated = Date.now();
+  await DB.put('projects', P);
+  if (conv) for (const g of groups) for (const m of g.ms) { if (await assignTeam(m, g.tm.id)) nConv++; }
+  toast(t("Đã lưu {0} đội", [clean.length]) + (nConv ? ' · ' + t("giao đội cho {0} điểm", [nConv]) : ''));
+  afterTeams();
+}
+function afterTeams() {
+  updateColorBtn();
+  if (S.cur && !sheet.hidden) paintSheet();
+  if (S.base) { renderMarks(); updateCounts(); }
+  if (mgOpen()) renderMgr();
+  if ($('#project').classList.contains('active')) renderProject();
+}
+/** Giao đội phụ trách cho điểm. Bước đã tick mà chưa ghi đội → giữ đội phụ trách cũ (nếu có) để không bị tính nhầm cho đội mới. */
+async function assignTeam(m, id) {
+  if (m.cat !== WORK_CAT || (m.team || '') === id) return false;
+  const old = m.team || '';
+  if (old && m.steps) {
+    const steps = { ...m.steps }; let ch = false;
+    for (const k in steps) if (steps[k] && steps[k].team === undefined) { steps[k] = { ...steps[k], team: old }; ch = true; }
+    if (ch) m.steps = steps;
+  }
+  m.team = id;
+  await saveMarker(m);
+  return true;
+}
+async function setMarkTeam(m, id) {
+  if (!Cloud.canEditMark(m)) return;
+  flushSheet();
+  if (!await assignTeam(m, id)) return;
+  try { localStorage.setItem(lastTeamKey(), id); } catch {}
+  touchProject(); paintSheet(); renderMarks(); updateCounts();
+}
+/** Hộp chọn đội (cho một bước, hoặc giao hàng loạt). Trả về id đội, '' = chưa giao/không rõ, null = hủy. */
+function pickTeam(title, cur, note = '') {
+  const items = activeTeams(S.project).concat(teamsOf(S.project).filter(x => x.off && x.id === cur));
+  return modal({ title, cls: 'tm-pick',
+    html: (note ? `<p class="hint-txt">${esc(note)}</p>` : '') + `<div class="tm-list">${items.map(x => `<button class="tm-opt ${x.id === cur ? 'on' : ''}" data-t="${x.id}">${teamDot(x.id, 14)}<b>${esc(x.name)}</b>${x.id === cur ? '<svg><use href="#i-check"/></svg>' : ''}</button>`).join('')}
+      <button class="tm-opt ${!cur ? 'on' : ''}" data-t="">${teamDot('', 14)}<b>${esc(t("Chưa giao đội"))}</b>${!cur ? '<svg><use href="#i-check"/></svg>' : ''}</button></div>`,
+    buttons: [{ label: t("Hủy"), value: null }],
+    onOpen: (box, finish) => box.querySelectorAll('.tm-opt').forEach(b => b.onclick = () => finish(b.dataset.t)) }).then(v => v == null ? null : v);
+}
 /* ======================= v2.7: NHÂN BẢN / SAO CHÉP BẢN VẼ ======================= */
 /** Hộp chọn: chép tới đâu (dup = nhân bản trong dự án này), chép gì (chỉ bản vẽ / kèm điểm, ảnh, đặt lại trạng thái). */
 async function copyDialog(dids, dup) {
@@ -931,6 +1095,18 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
     const w = srcWorks.find(x => x.id === wid); if (!w || !canWorks) return null;
     dstWorks.push(JSON.parse(JSON.stringify(w))); worksAdded = true; return wid;
   };
+  // v2.13: đội thi công – thêm vào dự án đích nếu chưa có (cùng id, hoặc cùng tên thì dùng đội sẵn có)
+  const srcTeams = teamsOf(await DB.get('projects', srcPid)), dstTeams = [...teamsOf(await DB.get('projects', dstPid))];
+  let teamsAdded = false; const teamMap = new Map();
+  const mapTeam = id => {
+    if (!id) return '';
+    if (teamMap.has(id)) return teamMap.get(id);
+    let r = '';
+    if (dstTeams.some(x => x.id === id)) r = id;
+    else { const x = srcTeams.find(y => y.id === id), same = x && dstTeams.find(y => normName(y.name) === normName(x.name));
+      if (same) r = same.id; else if (x && canWorks) { dstTeams.push({ ...x }); teamsAdded = true; r = id; } }
+    teamMap.set(id, r); return r;
+  };
   const uniq = n => { if (!names.has(n)) { names.add(n); return n; } let i = 2; while (names.has(`${n} (${i})`)) i++; names.add(`${n} (${i})`); return `${n} (${i})`; };
   const out = { dws: 0, ms: 0, phs: 0, miss: 0 };
   let now = Date.now();
@@ -959,11 +1135,13 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
         n: dstTeam ? null : (cnt[m.cat] = (cnt[m.cat] || 0) + 1) });
       if (nm.work) { const w2 = mapWork(nm.work); if (w2) nm.steps = { ...(nm.steps || {}) }; else { delete nm.work; delete nm.steps; } }
       if (reset) { nm.status = flowOf(m.cat)[0]; nm.created = now; if (nm.work) nm.steps = {}; }
+      if (nm.team) nm.team = mapTeam(nm.team);
+      if (nm.steps) for (const k in nm.steps) if (nm.steps[k]?.team !== undefined) nm.steps[k] = { ...nm.steps[k], team: mapTeam(nm.steps[k].team) };
       if (!nm.by && Cloud.user) { nm.by = Cloud.user.email; nm.byName = Cloud.user.name; }
       await DB.put('markers', nm); out.ms++;
     }
   }
-  await setProjectField(dstPid, worksAdded ? { updated: Date.now(), works: dstWorks } : { updated: Date.now() });
+  await setProjectField(dstPid, { updated: Date.now(), ...(worksAdded ? { works: dstWorks } : {}), ...(teamsAdded ? { teams: dstTeams } : {}) });
   requestPersist();
   return out;
 }
@@ -1150,6 +1328,15 @@ function applyView() {
   const { s, tx, ty } = S.view;
   content.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
   content.style.setProperty('--inv', 1 / s);
+  // v2.13: ký hiệu to/nhỏ theo mức phóng (căn bậc hai) – thu nhỏ bản vẽ thì ký hiệu nhỏ lại, phóng to thì lớn dần, có giới hạn
+  const f = mkFactor(s);
+  content.style.setProperty('--mk', f / s);
+  content.style.setProperty('--mkr', 1 / f);
+}
+const MK_SIZES = { s: 0.8, m: 1, l: 1.25 };
+function mkFactor(s) {
+  const b = S.base; if (!b) return 1;
+  return clamp(Math.sqrt(Math.max(b.w, b.h) * s / 1500), 0.55, 1.3) * (MK_SIZES[S.mkSize] || 1);
 }
 function clampView() {
   const W = stage.clientWidth, H = stage.clientHeight, v = S.view, b = S.base, cw = b.w * v.s, ch = b.h * v.s, m = 60;
@@ -1195,7 +1382,7 @@ function drawKind() {
 }
 function startPan(p) { gest = { type: 'pan', sx: p.x, sy: p.y, tx0: S.view.tx, ty0: S.view.ty, t: Date.now(), moved: false, p }; }
 stage.addEventListener('pointerdown', e => {
-  if (!S.base || e.target.closest('.hint,.filter-bar')) return;
+  if (!S.base || e.target.closest('.hint,.filter-bar,.tm-leg')) return;
   stage.setPointerCapture(e.pointerId);
   const p = stagePt(e); ptrs.set(e.pointerId, p);
   const dk = drawKind();
@@ -1369,7 +1556,7 @@ function markGeom(m, toDisp) {
 }
 /* v2.12: bộ lọc thêm sts (bước trạng thái cụ thể), owners (nhiều người; '' = chưa giao), due ('over' quá hạn | 'soon' đến hạn trong 7 ngày | 'none' chưa đặt hạn),
    rep ('none' chưa xuất | 'any' đã xuất | 'r:<id báo cáo>'), photo ('yes' | 'no'). Thay cho owner (một người) và over (quá hạn) của bản cũ. */
-const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '' });
+const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' });
 const stKey = m => ST[m.status] ? m.status : flowOf(m.cat)[0];
 const isDueSoon = m => { if (!m.due || isClosed(m)) return false; const td = todayISO(); return m.due >= td && m.due <= isoDay(Date.now() + 7 * DAY); };
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -1408,20 +1595,63 @@ const passFilter = m => {
   if (f.rep) { const rs = repsOf(m); if (f.rep === 'none' ? rs.length : f.rep === 'any' ? !rs.length : !rs.some(x => 'r:' + x.id === f.rep)) return false; }
   if (f.work && !(m.cat === WORK_CAT && m.work === f.work)) return false; // v2.8: theo công tác thi công
   if (f.work && f.step && m.steps?.[f.step]) return false;              // … và chưa xong bước này
+  // v2.13: đội thi công – teams: id đội ('' = chưa giao); tmode 'main' = đội phụ trách, 'any' = có tham gia làm; toth = có bước do đội khác làm
+  if (f.teams?.length && !(m.cat === WORK_CAT && f.teams.some(x => x === '' ? !markTeam(m) : f.tmode === 'any' ? teamsIn(m).includes(x) : markTeam(m) === x))) return false;
+  if (f.toth && !hasOther(m)) return false;
   return true;
 };
 /** proj = true: màn hình dự án (thống kê, danh sách toàn dự án) – thêm điều kiện "bản vẽ". Trong một bản vẽ thì bỏ qua điều kiện này. */
-const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.sts?.length || f.owners?.length || f.by || f.due || f.rep || f.photo || dateRange(f) || f.work || (proj && f.dwgs?.length)); };
+const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.sts?.length || f.owners?.length || f.by || f.due || f.rep || f.photo || dateRange(f) || f.work || f.teams?.length || f.toth || (proj && f.dwgs?.length)); };
 const passProj = m => (!S.filter.dwgs?.length || S.filter.dwgs.includes(m.drawingId)) && passFilter(m);
 function svgEl(tag, attrs) { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; }
+/** v2.13: chế độ tô màu trên bản vẽ – 'st' theo trạng thái (mặc định) | 'team' theo đội (chỉ khi dự án có đội) */
+const teamMode = () => S.colorBy === 'team' && teamsOf(S.project).length > 0;
+function updateColorBtn() {
+  const b = $('#btnColorBy'); if (!b) return;
+  b.hidden = !teamsOf(S.project).length; b.classList.toggle('on', teamMode());
+}
+/** điểm có bị làm mờ khi chọn một dòng trong chú giải không (solo: id đội, '' = chưa giao, '!o' = có đội khác làm) */
+function soloDim(m) {
+  const so = S.teamSolo; if (so == null) return false;
+  if (m.cat !== WORK_CAT) return true;
+  if (so === '!o') return !hasOther(m);
+  if (so === '') return !!markTeam(m);
+  return !teamsIn(m).includes(so);
+}
+function renderLegend(items) {
+  const box = $('#teamLegend'); if (!box) return;
+  if (!teamMode()) { box.hidden = true; return; }
+  const ht = items.filter(m => m.cat === WORK_CAT), rows = [];
+  for (const x of teamsOf(S.project)) {
+    const main = ht.filter(m => markTeam(m) === x.id).length, part = ht.filter(m => markTeam(m) !== x.id && teamsIn(m).includes(x.id)).length;
+    if (!main && !part && x.off) continue;
+    rows.push(`<button class="tl-r ${S.teamSolo === x.id ? 'on' : ''}" data-s="${x.id}">${teamDot(x.id, 12)}<span>${esc(x.name)}</span><b>${main}</b>${part ? `<small>${esc(t("+{0} tham gia", [part]))}</small>` : ''}</button>`);
+  }
+  const none = ht.filter(m => !markTeam(m)).length, oth = ht.filter(hasOther).length;
+  rows.push(`<button class="tl-r ${S.teamSolo === '' ? 'on' : ''}" data-s="">${teamDot('', 12)}<span>${esc(t("Chưa giao"))}</span><b>${none}</b></button>`);
+  rows.push(`<button class="tl-r ${S.teamSolo === '!o' ? 'on' : ''}" data-s="!o"><i class="tm-dot" style="width:12px;height:12px;background:${OTHER_COL}"></i><span>${esc(t("Có đội khác làm"))}</span><b>${oth}</b></button>`);
+  box.innerHTML = `<button class="tl-h" id="tlMin"><span>${esc(t("Theo đội · {0} điểm HT", [ht.length]))}</span><svg><use href="#i-${S.legMin ? 'down' : 'up'}"/></svg></button>` + (S.legMin ? '' : `<div class="tl-b">${rows.join('')}<small class="tl-n">${esc(t("Số đậm: phụ trách · +tham gia: làm một số bước"))}</small></div>`);
+  box.hidden = false;
+  $('#tlMin', box).onclick = () => { S.legMin = !S.legMin; try { localStorage.setItem('pm.legMin', S.legMin ? '1' : ''); } catch {} renderLegend(items); };
+  box.querySelectorAll('.tl-r').forEach(b => b.onclick = () => { S.teamSolo = S.teamSolo === b.dataset.s ? null : b.dataset.s; renderMarks(); });
+}
+function toggleColorBy() {
+  S.colorBy = teamMode() ? 'st' : 'team'; S.teamSolo = null;
+  try { localStorage.setItem('pm.colorBy', S.colorBy); } catch {}
+  renderMarks();
+  toast(teamMode() ? t("Tô màu Hiện trạng theo đội") : t("Tô màu theo trạng thái"));
+}
 function renderMarks() {
   if (!S.base) return;
   mkLayer.innerHTML = ''; geo.innerHTML = '';
+  updateColorBtn();
+  const tmode = teamMode(); if (!tmode) S.teamSolo = null;
   const items = dwgMarkers().filter(m => m.page === S.pageNum && (passFilter(m) || m.id === S.cur?.id)).map(m => ({ m, g: markGeom(m, vpt) }))
     .sort((p, q) => p.g.anchor[1] - q.g.anchor[1]);
   const frag = document.createDocumentFragment();
   for (const { m, g } of items) {
-    const col = stOf(m).color;
+    const tmHT = tmode && m.cat === WORK_CAT;
+    const col = tmHT ? (markTeam(m) ? teamColor(markTeam(m)) : '#64748b') : stOf(m).color;
     if (g.tick) {
       const p0 = g.poly[0], w = g.poly[2][0] - p0[0], h = g.poly[2][1] - p0[1], sw = Math.max(0.6, Math.min(w, h) * 0.13), d = tickD(g.poly);
       if (S.cur?.id === m.id) geo.appendChild(svgEl('path', { d: `M ${g.poly.map(q => q.join(' ')).join(' L ')} Z`, class: 'tkbox' }));
@@ -1449,15 +1679,18 @@ function renderMarks() {
     el.className = 'mk ' + (m.kind === 'point' ? 'pt' : m.kind === 'tick' ? 'tk' : 'an') + (S.cur?.id === m.id ? ' sel' : '');
     el.dataset.id = m.id;
     el.style.left = g.anchor[0] + 'px'; el.style.top = g.anchor[1] + 'px';
+    if (g.tick) el.style.setProperty('--tk', (Math.min(g.poly[2][0] - g.poly[0][0], g.poly[2][1] - g.poly[0][1]) * 0.55 / 20 * (MK_SIZES[S.mkSize] || 1)).toFixed(4));
     const lbl = nLabel(m);
-    el.innerHTML = m.kind === 'tick' ? `<svg class="sym" viewBox="0 0 20 20">${symbolInner(m.cat, col, lbl, 7.4, 10, 10)}</svg>`
+    const sym = (r, cx, cy) => tmHT ? teamSymbol(m, lbl, r * (workProg(m) ? 0.8 : 1), cx, cy) : symbolInner(m.cat, col, lbl, r, cx, cy);
+    el.innerHTML = m.kind === 'tick' ? `<svg class="sym" viewBox="0 0 20 20">${sym(7.4, 10, 10)}</svg>`
       : m.kind === 'point'
-      ? `<svg class="sym" viewBox="0 0 36 54"><line x1="18" y1="30" x2="18" y2="47" stroke="#fff" stroke-width="5" stroke-linecap="round"/><line x1="18" y1="30" x2="18" y2="47" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="50" r="3.6" fill="${col}" stroke="#fff" stroke-width="1.6"/>${symbolInner(m.cat, col, lbl, 13, 18, 17)}</svg>`
-      : `<svg class="sym" viewBox="0 0 36 36">${symbolInner(m.cat, col, lbl, 13, 18, 18)}</svg>`;
+      ? `<svg class="sym" viewBox="0 0 36 54"><line x1="18" y1="30" x2="18" y2="47" stroke="#fff" stroke-width="5" stroke-linecap="round"/><line x1="18" y1="30" x2="18" y2="47" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="50" r="3.6" fill="${col}" stroke="#fff" stroke-width="1.6"/>${sym(13, 18, 17)}</svg>`
+      : `<svg class="sym" viewBox="0 0 36 36">${sym(13, 18, 18)}</svg>`;
     const pgt = progTxt(m);
     if (S.cur?.id === m.id) el.insertAdjacentHTML('beforeend', `<span class="tag">${esc(markCode(m) + (pgt ? ' · ' + pgt : ''))}</span>`);
     else if (pgt) el.insertAdjacentHTML('beforeend', `<span class="pg" style="border-color:${col}">${pgt}</span>`);
     if (S.quick && !(m.cat === WORK_CAT && m.work === S.quick)) el.classList.add('dim');
+    if (tmode && (m.cat !== WORK_CAT || soloDim(m)) && S.cur?.id !== m.id) el.classList.add('dim');
     if (S.showThumbs && m.photoIds.length) {
       const ph = S.photos.get(m.photoIds[0]);
       if (ph) el.insertAdjacentHTML('beforeend', `<img class="th" src="${blobURL('t' + ph.id, ph.thumb)}" alt="">`);
@@ -1465,6 +1698,7 @@ function renderMarks() {
     frag.appendChild(el);
   }
   mkLayer.appendChild(frag);
+  renderLegend(items.map(x => x.m));
 }
 let draftEls = null;
 function drawDraft(kind, a, b) {
@@ -1491,6 +1725,8 @@ async function createMark(geom) {
   if (cat === WORK_CAT) { // v2.8: dùng lại công tác đã chọn lần trước trong dự án này
     let lw = ''; try { lw = localStorage.getItem(lastWorkKey()) || ''; } catch {}
     if (lw && activeWorks(S.project).some(w => w.id === lw)) { m.work = lw; m.steps = {}; stepStatus(m); }
+    let lt = ''; try { lt = localStorage.getItem(lastTeamKey()) || ''; } catch {}  // v2.13: đội dùng lần trước
+    if (lt && activeTeams(S.project).some(x => x.id === lt)) m.team = lt;
   }
   requestPersist();
   S.markers.push(m);
@@ -1568,7 +1804,7 @@ function paintSheet() {
   });
   $('#shMove span').textContent = m.kind === 'point' || m.kind === 'tick' ? t("Di chuyển") : t("Vẽ lại");
   $('#shCode').textContent = markCode(m) + (progTxt(m) ? ' · ' + progTxt(m) : '');
-  paintWork(m); paintReps(m);
+  paintWork(m); paintTeam(m); paintReps(m);
   updateNav();
   $('#shMeta').textContent = t("{0} · {1} · Trang {2} · Tạo {3} · Sửa {4}", [t(CATS[m.cat].name), t(KINDS[m.kind]), m.page, fmtDate(m.created), fmtDate(m.updated)]) +
     (m.by ? ' · ' + t("Người tạo: {0}", [creatorName(m.by)]) : '') + (m.n == null && Cloud.isCloud(m.projectId) ? ' · ' + t("chờ máy chủ cấp số") : '');
@@ -1640,12 +1876,15 @@ function paintWork(m) {
   }
   if (!p) { box.innerHTML = ''; return; }
   const st = stOf(m), can = Cloud.canTick(m.projectId), steps = m.steps || {};
-  let html = `<div class="sp-head"><b>${esc(t("Tiến độ {0}/{1}", [p.done, p.total]))}</b><span class="pill" style="background:${st.color}">${esc(t(st.label))}</span><small>${esc(t("tự tính theo bước"))}</small></div>
+  const hasTeams = teamsOf(P).length > 0, mt = markTeam(m), canFix = Cloud.canManageDwg(m.projectId), oth = otherSteps(m);
+  let html = (oth.length ? `<div class="sp-other"><i></i><span>${esc(t("Có bước do đội khác làm: {0}", [oth.map(s => `${s.name} – ${teamName(stepTeam(m, s.id))}`).join('; ')]))}</span></div>` : '') + `<div class="sp-head"><b>${esc(t("Tiến độ {0}/{1}", [p.done, p.total]))}</b><span class="pill" style="background:${st.color}">${esc(t(st.label))}</span><small>${esc(t("tự tính theo bước"))}</small></div>
     <div class="sp-bar"><i style="width:${p.total ? Math.round(p.done / p.total * 100) : 0}%;background:${st.color}"></i></div>`;
   p.w.steps.forEach((s, i) => {
     const d = steps[s.id], nm = `${i + 1}. ${esc(s.name)}`;
-    if (d) html += `<div class="sp-row done"><button class="sp-ck" data-un="${s.id}" ${can ? '' : 'disabled'} aria-label="${esc(t("Bỏ tick {0}", [s.name]))}">${svgCheck}</button><div><b>${nm}</b><small>${esc(fmtISO(d.d))}${d.name ? ' · ' + esc(d.name) : ''}</small></div></div>`;
-    else if (p.next?.id === s.id) html += `<div class="sp-row next"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("Ngày:"))} <input type="date" id="spDate" value="${todayISO()}" max="${todayISO()}" ${can ? '' : 'disabled'}></small></div><button class="sp-go" id="spGo" ${can ? '' : 'disabled'}>${esc(t("Xong bước này"))}</button></div>`;
+    const tm = d ? stepTeam(m, s.id) : '', isOth = !!(d && mt && tm && tm !== mt);
+    const tchip = d && hasTeams ? `<button class="sp-tm" data-tm="${s.id}" ${canFix ? '' : 'disabled'} aria-label="${esc(t("Đội làm bước này"))}">${teamDot(tm, 9)}${esc(tm ? teamName(tm) : t("Chưa rõ đội"))}</button>` : '';
+    if (d) html += `<div class="sp-row done${isOth ? ' other' : ''}"><button class="sp-ck" data-un="${s.id}" ${can ? '' : 'disabled'} aria-label="${esc(t("Bỏ tick {0}", [s.name]))}">${svgCheck}</button><div><b>${nm}</b><small>${esc(fmtISO(d.d))}${d.name ? ' · ' + esc(d.name) : ''}</small></div>${tchip}</div>`;
+    else if (p.next?.id === s.id) html += `<div class="sp-row next"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("Ngày:"))} <input type="date" id="spDate" value="${todayISO()}" max="${todayISO()}" ${can ? '' : 'disabled'}>${hasTeams ? ' · ' + esc(mt ? teamName(mt) : t("Chưa giao đội")) : ''}</small></div><button class="sp-go" id="spGo" ${can ? '' : 'disabled'}>${esc(t("Xong bước này"))}</button>${activeTeams(P).length ? `<button class="sp-alt" id="spAlt" ${can ? '' : 'disabled'} aria-label="${esc(t("Đội khác làm bước này"))}">▸</button>` : ''}</div>`;
     else html += `<div class="sp-row later"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("làm sau bước {0}", [i]))}</small></div></div>`;
   });
   html += `<p class="sp-note">${esc(t("Bỏ tick một bước thì các bước sau cũng bỏ. Đủ {0}/{0} bước → tự chuyển Đã xong.", [p.total]))}</p>`;
@@ -1653,6 +1892,19 @@ function paintWork(m) {
   $('#spGo', box)?.addEventListener('click', async () => {
     const d = $('#spDate').value || todayISO();
     if (await tickStep(m, p.next.id, d)) afterTick(m, t("Đã xong bước “{0}” · {1}", [p.next.name, progTxt(m)]));
+  });
+  // v2.13: ▸ – chọn đội khác làm riêng bước này (không đổi đội phụ trách)
+  $('#spAlt', box)?.addEventListener('click', async () => {
+    const d = $('#spDate').value || todayISO(), nx = p.next;
+    const tm = await pickTeam(t("Đội làm bước này"), mt, t("Bước “{0}” – mặc định là đội phụ trách. Chọn đội khác nếu đội khác làm bước này.", [nx.name]));
+    if (tm == null) return;
+    if (await tickStep(m, nx.id, d, tm)) afterTick(m, t("Đã xong bước “{0}” · {1}", [nx.name, progTxt(m)]) + (tm ? ' · ' + teamName(tm) : ''));
+  });
+  box.querySelectorAll('[data-tm]').forEach(b => b.onclick = async () => {
+    const sid = b.dataset.tm, sn = p.w.steps.find(s => s.id === sid)?.name || '';
+    const tm = await pickTeam(t("Đội làm bước này"), stepTeam(m, sid), t("Sửa đội đã làm bước “{0}”.", [sn]));
+    if (tm == null) return;
+    if (await setStepTeam(m, sid, tm)) afterTick(m, t("Đã sửa đội bước “{0}”", [sn]));
   });
   box.querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
     const sid = b.dataset.un, k = p.w.steps.findIndex(s => s.id === sid), later = p.w.steps.slice(k + 1).filter(s => steps[s.id]);
@@ -1681,15 +1933,36 @@ async function setMyName() {
   try { localStorage.setItem('pm.myName', v); } catch {}
   toast(v ? t("Đã lưu tên: {0}", [v]) : t("Đã xóa tên"));
 }
-/** Tick bước stepId (các bước trước chưa tick cũng được tick cùng ngày – làm theo thứ tự). */
-async function tickStep(m, stepId, dISO) {
+/** Tick bước stepId (các bước trước chưa tick cũng được tick cùng ngày – làm theo thứ tự).
+    v2.13: team = đội làm (mặc định đội phụ trách); điểm chưa giao đội và không chọn đội → không ghi, bước theo đội được giao sau. */
+async function tickStep(m, stepId, dISO, team) {
   const p = workProg(m); if (!p || !Cloud.canTick(m.projectId)) return false;
   const name = await tickName(m.projectId); if (name == null) return false;
   const by = Cloud.isCloud(m.projectId) ? Cloud.user?.email || '' : '';
   const steps = { ...(m.steps || {}) };
-  for (const s of p.w.steps) { if (!steps[s.id]) steps[s.id] = { d: dISO || todayISO(), by, name }; if (s.id === stepId) break; }
+  const tm = team === undefined ? markTeam(m) : team;
+  for (const s of p.w.steps) {
+    if (!steps[s.id]) { steps[s.id] = { d: dISO || todayISO(), by, name }; if (tm || markTeam(m)) steps[s.id].team = tm; }
+    if (s.id === stepId) break;
+  }
   m.steps = steps; stepStatus(m);
   await saveMarker(m); return true;
+}
+/** v2.13: sửa đội đã làm một bước (Quản lý / Biên tập). */
+async function setStepTeam(m, sid, id) {
+  if (!Cloud.canManageDwg(m.projectId) || !m.steps?.[sid] || stepTeam(m, sid) === id) return false;
+  m.steps = { ...m.steps, [sid]: { ...m.steps[sid], team: id } };
+  await saveMarker(m); return true;
+}
+/** v2.13: hàng chọn đội phụ trách trong thẻ điểm (chỉ Hiện trạng, khi dự án đã có đội) */
+function paintTeam(m) {
+  const row = $('#shTeamRow'), P = S.project, all = teamsOf(P);
+  row.hidden = m.cat !== WORK_CAT || !all.length;
+  if (row.hidden) { row.innerHTML = ''; return; }
+  const mt = markTeam(m), ed = Cloud.canEditMark(m);
+  const items = all.filter(x => !x.off || x.id === mt);
+  row.innerHTML = `<span class="tm-lbl">${esc(t("Đội phụ trách"))}</span><div class="tm-chips">${items.map(x => `<button class="tm-chip ${x.id === mt ? 'on' : ''}" data-t="${x.id}" style="--c:${x.color}" ${ed ? '' : 'disabled'}>${teamDot(x.id, 10)}${esc(x.name)}</button>`).join('')}<button class="tm-chip none ${mt ? '' : 'on'}" data-t="" ${ed ? '' : 'disabled'}>${teamDot('', 10)}${esc(t("Chưa giao"))}</button></div>`;
+  row.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setMarkTeam(m, b.dataset.t));
 }
 /** Bỏ tick bước stepId và mọi bước sau nó. */
 async function untickStep(m, stepId) {
@@ -1720,6 +1993,7 @@ async function changeCat(c) {
   flushSheet();
   m.status = mapStatus(m.status, c); m.cat = c; m.n = nextNumber(c);
   if (c !== WORK_CAT && (m.work || m.steps)) { delete m.work; delete m.steps; }
+  if (c !== WORK_CAT && m.team) m.team = ''; // v2.13: để trống (không xóa trường) cho máy khác ghi đè
   S.tool.cat = c; saveTool();
   paintSheet(); renderExtra(); await saveMarker(m); renderMarks();
   toast(t("Đổi thành {0} – mã mới {1}", [t(CATS[c].name), markCode(m)]));
@@ -2241,6 +2515,8 @@ function filterSummary(proj = false) {
     parts.push(f.rep === 'none' ? t("chưa xuất báo cáo") : f.rep === 'any' ? t("đã xuất báo cáo") : r ? t("trong báo cáo {0}", [rpRefLabel(r)]) : t("trong báo cáo đã chọn"));
   }
   if (f.work) { const w = worksOf(S.project).find(x => x.id === f.work), st = w?.steps.find(x => x.id === f.step); parts.push((w?.name || '?') + (st ? ' – ' + t("chưa xong “{0}”", [st.name]) : '')); }
+  if (f.teams?.length) { const nm = f.teams.map(x => x ? teamName(x) : t("chưa giao đội")).join(', '); parts.push(f.tmode === 'any' ? t("có tham gia: {0}", [nm]) : t("đội phụ trách: {0}", [nm])); }
+  if (f.toth) parts.push(t("có đội khác làm"));
   if (dateRange(f)) parts.push({ today: t("ghi nhận hôm nay"), yest: t("ghi nhận hôm qua"), '7': t("ghi nhận 7 ngày qua"), '30': t("ghi nhận 30 ngày qua") }[f.dmode] ||
     t("ghi nhận {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…']));
   return parts.join(' · ');
@@ -2263,7 +2539,7 @@ function afterFilter() {
 }
 async function openFilter(proj = false) {
   proj = proj === true;
-  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])] };
+  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])], teams: [...(S.filter.teams || [])] };
   const dwgGrp = proj && S.drawings.length > 1 ? `<div class="grp"><span>${esc(t("Bản vẽ"))}</span><div class="chips dwg-chips" id="fDwgs">${S.drawings.map(d => `<button class="chip lt ${f.dwgs.includes(d.id) ? 'on' : ''}" data-w="${d.id}"><span>${esc(d.name)}</span></button>`).join('')}</div></div>` : '';
   const DM = [['all', t("Tất cả")], ['today', t("Hôm nay")], ['yest', t("Hôm qua")], ['7', t("7 ngày qua")], ['30', t("30 ngày qua")], ['range', t("Chọn ngày…")]];
   const dateGrp = `<div class="grp"><span>${esc(t("Ngày ghi nhận"))}</span><div class="chips" id="fDate">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
@@ -2281,7 +2557,11 @@ async function openFilter(proj = false) {
   const workGrp = works.length ? `<div class="grp"><span>${esc(t("Công tác thi công (Hiện trạng)"))}</span><select id="fWork"><option value="">${esc(t("Tất cả"))}</option>${works.map(w => `<option value="${w.id}" ${f.work === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <select id="fStep" style="margin-top:6px" ${f.work ? '' : 'hidden'}>${stepOpts(f.work)}</select></div>` : '';
   const ALL = [['', t("Tất cả")]];
-  const html = dwgGrp + workGrp +
+  const tms = teamsOf(S.project);
+  const teamGrp = tms.length ? chipGrp(t("Đội thi công – Hiện trạng (chọn nhiều)"), 'fTeams', [...tms.map(x => [x.id, x.name, x.color]), ['', t("Chưa giao đội"), '#cbd5e1']], k => f.teams.includes(k), true) +
+    chipGrp(t("Tính đội theo"), 'fTmode', [['main', t("Đội phụ trách")], ['any', t("Có tham gia làm bước")]], k => f.tmode === k) +
+    chipGrp(t("Đội khác làm"), 'fToth', [...ALL, ['1', t("Có bước do đội khác làm"), OTHER_COL]], k => f.toth === k) : '';
+  const html = dwgGrp + workGrp + teamGrp +
     `<div class="grp"><span>${esc(t("Loại ghi nhận"))}</span><div class="chips" id="fCats">${CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join('')}</div></div>` +
     `<div class="grp"><span>${esc(t("Trạng thái"))}</span><div class="chips" id="fSt">${[['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${esc(l)}</button>`).join('')}</div></div>` +
     (stKeys.length ? chipGrp(t("Bước trạng thái (chọn nhiều)"), 'fSts', stKeys.map(k => [k, t(ST[k].label), ST[k].color]), k => f.sts.includes(k), true) : '') +
@@ -2306,8 +2586,8 @@ async function openFilter(proj = false) {
       b.querySelectorAll('#fCats button').forEach(x => x.onclick = () => { const c = x.dataset.c; f.cats = f.cats.includes(c) ? f.cats.filter(y => y !== c) : [...f.cats, c]; x.classList.toggle('on'); });
       b.querySelectorAll('#fSt button').forEach(x => x.onclick = () => { f.st = x.dataset.s; b.querySelectorAll('#fSt button').forEach(y => y.classList.toggle('on', y === x)); });
       // v2.12: nhóm chọn nhiều (sts, owners) và chọn một (due, photo)
-      [['#fSts', 'sts'], ['#fOwners', 'owners']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
-      [['#fDue', 'due'], ['#fPhoto', 'photo']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
+      [['#fSts', 'sts'], ['#fOwners', 'owners'], ['#fTeams', 'teams']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
+      [['#fDue', 'due'], ['#fPhoto', 'photo'], ['#fTmode', 'tmode'], ['#fToth', 'toth']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
       b.querySelectorAll('#fDate button').forEach(x => x.onclick = () => {
         f.dmode = x.dataset.d; b.querySelectorAll('#fDate button').forEach(y => y.classList.toggle('on', y === x));
         $('#fRange').hidden = f.dmode !== 'range';
@@ -2368,6 +2648,7 @@ function renderList() {
     const b = document.createElement('button'); b.className = 'lp-item';
     b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, nLabel(m), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), t("tr.{0}", [m.page]), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
     { const wp = workProg(m); if (wp) b.querySelector('.m').insertAdjacentHTML('afterbegin', `<span class="wk">${esc(wp.w.name)} ${wp.done}/${wp.total}</span> · `); }
+    if (m.cat === WORK_CAT && teamsOf(S.project).length) b.querySelector('.m').insertAdjacentHTML('afterbegin', teamPill(markTeam(m)) + (hasOther(m) ? ` <span class="tm-oth">${esc(t("+đội khác"))}</span>` : '') + ' · ');
     if (LS.proj) b.querySelector('.m').insertAdjacentHTML('afterbegin', `<span class="dw">${esc(dwgName(m.drawingId))}</span> · `);
     b.onclick = () => LS.proj ? jumpFromProj(m) : jumpToMarker(m);
     box.appendChild(b);
@@ -2511,7 +2792,10 @@ function mgRow(m) {
     const can = Cloud.canTick(m.projectId);
     stHtml = `<div class="mg-prog"><span class="pill" style="background:${st.color}">${wp.done}/${wp.total}</span><small>${esc(wp.w.name)}${wp.next ? ' · ' + esc(t("Kế tiếp: {0}", [wp.next.name])) : ''}</small>` +
       (wp.next && can ? `<button class="btn primary" data-act="tick">${esc(t("Xong bước này"))}</button>` : '') + `</div>`;
-  } else stHtml = `<select data-f="status" ${ed ? '' : 'disabled'} aria-label="${esc(t("Trạng thái"))}">${flowOf(m.cat).map(k => `<option value="${k}" ${m.status === k || (!ST[m.status] && k === flowOf(m.cat)[0]) ? 'selected' : ''}>${esc(t(ST[k].label))}</option>`).join('')}</select>`;
+  } else stHtml = '';
+  if (m.cat === WORK_CAT && teamsOf(S.project).length) // v2.13: đội phụ trách – bấm để đổi
+    stHtml += `<button class="mg-tm" data-act="team" ${ed ? '' : 'disabled'} title="${esc(t("Đội phụ trách"))}">${teamDot(markTeam(m), 10)}<span>${esc(markTeam(m) ? teamName(markTeam(m)) : t("Chưa giao đội"))}</span>${hasOther(m) ? `<i class="tm-dot" style="width:9px;height:9px;background:${OTHER_COL}" title="${esc(t("Có đội khác làm"))}"></i>` : ''}</button>`;
+  if (!wp) stHtml = `<select data-f="status" ${ed ? '' : 'disabled'} aria-label="${esc(t("Trạng thái"))}">${flowOf(m.cat).map(k => `<option value="${k}" ${m.status === k || (!ST[m.status] && k === flowOf(m.cat)[0]) ? 'selected' : ''}>${esc(t(ST[k].label))}</option>`).join('')}</select>` + stHtml;
   const meta = [t("tr.{0}", [m.page]), t("Tạo {0}", [fmtDate(m.created).slice(0, 10)]), m.by ? creatorName(m.by) : ''].filter(Boolean).join(' · ');
   el.innerHTML = `<label class="mg-ck"><input type="checkbox" data-sel ${MG.sel.has(m.id) ? 'checked' : ''} aria-label="${esc(t("Chọn"))}"></label>
     <div class="mg-code"><span class="code" style="background:${st.color}">${esc(markCode(m))}</span><small>${esc(t(CATS[m.cat].name))} · ${esc(t(KINDS[m.kind]))}</small></div>
@@ -2548,6 +2832,10 @@ $('#mgList').addEventListener('click', async e => {
   } else if (act === 'tick') {
     const p = workProg(m); if (!p?.next) return;
     if (await tickStep(m, p.next.id, todayISO())) { mgRefreshRow(m, true); toast(t("Đã xong bước “{0}” · {1}", [p.next.name, progTxt(m)])); }
+  } else if (act === 'team') {
+    if (!Cloud.canEditMark(m)) return;
+    const v = await pickTeam(t("Đội phụ trách {0}", [markCode(m)]), markTeam(m)); if (v == null) return;
+    if (await assignTeam(m, v)) { mgRefreshRow(m, true); toast(t("{0}: {1}", [markCode(m), v ? teamName(v) : t("Chưa giao đội")])); }
   }
 });
 $('#mgList').addEventListener('change', async e => {
@@ -2580,6 +2868,7 @@ function mgBulkUI() {
   const n = MG.sel.size, shown = MG.items.length;
   $('#mgBulk').hidden = !n || !mgOpen();
   $('#mgSelN').textContent = t("Đã chọn {0} điểm", [n]);
+  $('#mgBTeam').hidden = !teamsOf(S.project).length;
   const all = $('#mgAll'); all.checked = !!shown && MG.items.every(m => MG.sel.has(m.id)); all.indeterminate = !all.checked && MG.items.some(m => MG.sel.has(m.id));
   $('#mgList').querySelectorAll('.mg-grp [data-gsel]').forEach(ck => { // v2.12: ô chọn của nhóm
     const id = ck.closest('.mg-grp').dataset.g, l = MG.items.filter(m => m.drawingId === id), n = l.filter(m => MG.sel.has(m.id)).length;
@@ -2626,6 +2915,20 @@ $('#mgBOwner').onclick = async () => {
   if (v == null) return;
   await mgApply(m => { m.owner = v; }, t("phụ trách"));
   fillOwnerList();
+};
+/* v2.13: giao đội hàng loạt – chỉ điểm Hiện trạng có quyền sửa */
+$('#mgBTeam').onclick = async () => {
+  if (!teamsOf(S.project).length) { if (Cloud.canEditWorks(S.project.id)) teamsDialog(); else toast(t("Dự án chưa có đội thi công nào – nhờ Quản lý dự án khai báo")); return; }
+  const ms = mgPicked(), ht = ms.filter(m => m.cat === WORK_CAT);
+  const v = await pickTeam(t("Giao đội cho {0} điểm", [ms.length]), null, ht.length < ms.length ? t("Chỉ áp dụng cho điểm Hiện trạng ({0}/{1} điểm đã chọn).", [ht.length, ms.length]) : '');
+  if (v == null) return;
+  let ok = 0, skip = ms.length - ht.length;
+  busy(t("Đang cập nhật {0} điểm…", [ht.length]));
+  try { for (const m of ht) { if (!Cloud.canEditMark(m)) { skip++; continue; } await assignTeam(m, v); ok++; } }
+  finally { unbusy(); }
+  try { if (v) localStorage.setItem(lastTeamKey(), v); } catch {}
+  MG.sel.clear(); renderMgr();
+  toast(t("Đã giao {0} cho {1} điểm", [v ? teamName(v) : t("Chưa giao đội"), ok]) + (skip ? t(" · bỏ qua {0} điểm (không phải Hiện trạng hoặc không có quyền)", [skip]) : ''), 4500);
 };
 $('#mgBDue').onclick = async () => {
   const v = await modal({
@@ -2758,18 +3061,45 @@ function pdfSymbol(pg, cx, cy, r, cat, colHex, label, font, rot) {
   const [ox, oy] = dispToU(rot)(-tw / 2, fs * 0.34 + r * glyphDy(shp));
   pg.drawText(label, { x: cx + ox, y: cy + oy, size: fs, font, color: white, rotate: degrees(rot) });
 }
+/** v2.13: ký hiệu Hiện trạng tô theo đội trong PDF – vòng chia đoạn theo bước, lõi màu đội phụ trách, chấm cam khi có đội khác làm. */
+function pdfTeamSymbol(pg, cx, cy, r, m, label, font, rot) {
+  const { degrees, rgb } = window.PDFLib, white = rgb(1, 1, 1), p = workProg(m), mt = markTeam(m), toU = dispToU(rot);
+  const r0 = p ? r * 0.8 : r;
+  if (p && p.total) {
+    const R = r0 * 1.42, sw = r0 * 0.36, n = p.total, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
+    pg.drawCircle({ x: cx, y: cy, size: R, borderColor: white, borderWidth: sw + r0 * 0.22 });
+    p.w.steps.forEach((st, i) => {
+      const tm = stepTeam(m, st.id), col = pdfColor(m.steps?.[st.id] ? (tm ? teamColor(tm) : '#334155') : '#cbd5e1');
+      if (n === 1) { pg.drawCircle({ x: cx, y: cy, size: R, borderColor: col, borderWidth: sw }); return; }
+      const a0 = -Math.PI / 2 + i * 2 * Math.PI / n + gap / 2, a1 = -Math.PI / 2 + (i + 1) * 2 * Math.PI / n - gap / 2;
+      pg.drawSvgPath(`M ${(R * Math.cos(a0)).toFixed(2)} ${(R * Math.sin(a0)).toFixed(2)} A ${R.toFixed(2)} ${R.toFixed(2)} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${(R * Math.cos(a1)).toFixed(2)} ${(R * Math.sin(a1)).toFixed(2)}`,
+        { x: cx, y: cy, borderColor: col, borderWidth: sw, rotate: degrees(rot) });
+    });
+  }
+  if (mt) pdfSymbol(pg, cx, cy, r0, WORK_CAT, teamColor(mt), label, font, rot);
+  else {
+    pg.drawSvgPath(shapeD('hexagon', r0), { x: cx, y: cy, color: white, borderColor: pdfColor('#64748b'), borderWidth: r0 * 0.13, borderDashArray: [r0 * 0.3, r0 * 0.2], rotate: degrees(rot) });
+    if (label) {
+      const fs = r0 * (label.length > 2 ? 0.78 : label.length > 1 ? 0.95 : 1.05), tw = font.widthOfTextAtSize(label, fs), [ox, oy] = toU(-tw / 2, fs * 0.34);
+      pg.drawText(label, { x: cx + ox, y: cy + oy, size: fs, font, color: pdfColor('#334155'), rotate: degrees(rot) });
+    }
+  }
+  if (hasOther(m)) { const [ox, oy] = toU(r0 * 1.12, -r0 * 1.12); pg.drawCircle({ x: cx + ox, y: cy + oy, size: r0 * 0.42, color: pdfColor(OTHER_COL), borderColor: white, borderWidth: r0 * 0.14 }); }
+}
 const dispToU = rot => (dx, dy) => rot === 90 ? [dy, dx] : rot === 180 ? [-dx, dy] : rot === 270 ? [-dy, -dx] : [dx, -dy];
 const pdfPathD = pts => 'M ' + pts.map(p => `${p[0].toFixed(2)} ${(-p[1]).toFixed(2)}`).join(' L ') + ' Z';
 
 /** Draws all marks (vector) onto the pages of a pdf-lib document. */
-function annotateDoc(doc, ms, font) {
+function annotateDoc(doc, ms, font, opt = {}) {
   const { rgb, degrees } = window.PDFLib, white = rgb(1, 1, 1);
   const pages = doc.getPages();
   for (const m of ms) {
     const pg = pages[m.page - 1]; if (!pg) continue;
     const rot = ((pg.getRotation().angle % 360) + 360) % 360, toU = dispToU(rot);
     const { width, height } = pg.getSize();
-    const R = clamp(Math.max(width, height) * 0.0095, 7, 36), colHex = stOf(m).color, col = pdfColor(colHex), bw = Math.max(1, R * 0.16);
+    const tmHT = !!opt.team && m.cat === WORK_CAT; // v2.13: tô theo đội
+    const R = clamp(Math.max(width, height) * 0.0095, 7, 36), colHex = tmHT ? (markTeam(m) ? teamColor(markTeam(m)) : '#64748b') : stOf(m).color, col = pdfColor(colHex), bw = Math.max(1, R * 0.16);
+    const symb = (x, y, r) => tmHT ? pdfTeamSymbol(pg, x, y, r, m, nLabel(m), font, rot) : pdfSymbol(pg, x, y, r, m.cat, colHex, nLabel(m), font, rot);
     let ax, ay; // symbol anchor (user space)
     if (m.kind === 'tick') { // v2.7: dấu ✓ đứng thẳng theo hướng nhìn trang, số nhỏ ở góc trên phải, không kèm nhãn mã
       const poly = rectPoly([m.x, m.y], [m.x2, m.y2]), uw = poly[1][0] - poly[0][0], uh = poly[2][1] - poly[0][1];
@@ -2779,7 +3109,7 @@ function annotateDoc(doc, ms, font) {
       for (const [c, w] of [[white, th + Math.max(0.6, th * 0.7)], [col, th]]) for (let i = 0; i < 2; i++) pg.drawLine({ start: pts[i], end: pts[i + 1], thickness: w, color: c, lineCap: round });
       const [rx, ry] = toU(1, 0), [ux, uy] = toU(0, -1);
       let best = -Infinity; for (const c of poly) { const sc = c[0] * (rx + ux) + c[1] * (ry + uy); if (sc > best) { best = sc; ax = c[0]; ay = c[1]; } }
-      pdfSymbol(pg, ax, ay, clamp(Math.min(Wd, Hd) * 0.3, R * 0.3, R * 0.55), m.cat, colHex, nLabel(m), font, rot);
+      symb(ax, ay, clamp(Math.min(Wd, Hd) * 0.3, R * 0.3, R * 0.55));
       continue;
     }
     if (m.kind === 'rect' || m.kind === 'cloud') {
@@ -2813,7 +3143,7 @@ function annotateDoc(doc, ms, font) {
         pg.drawCircle({ x: m.x, y: m.y, size: R * 0.3, color: col, borderColor: white, borderWidth: R * 0.08 });
       }
     }
-    pdfSymbol(pg, ax, ay, R, m.cat, colHex, nLabel(m), font, rot);
+    symb(ax, ay, R);
     // code tag beside the symbol
     const code = markCode(m) + (progTxt(m) ? ' · ' + progTxt(m) : ''), fs = R * 0.78, tw = font.widthOfTextAtSize(code, fs), pad = fs * 0.3, h = fs + pad * 2;
     const [bx, by] = toU(R * 1.3, h / 2);
@@ -2836,7 +3166,7 @@ async function exportDrawingDialog() {
     await loadPdfLib();
     const doc = await window.PDFLib.PDFDocument.load(await S.pdfBlob.arrayBuffer(), { ignoreEncryption: true, updateMetadata: false });
     const { B } = await embedFonts(doc);
-    annotateDoc(doc, ms, B);
+    annotateDoc(doc, ms, B, { team: teamMode() });
     const bytes = await doc.save(); unbusy();
     await deliverFile(new Blob([bytes], { type: 'application/pdf' }), `${safeName(S.drawing.name)}_danh-dau.pdf`, t("Đã tạo PDF"));
   } catch (e) { unbusy(); console.error(e); modal({ title: t("Xuất PDF lỗi"), html: esc(e.message || e) }); }
@@ -2945,6 +3275,7 @@ function openReport(dwgIds, opts = {}) {
   $('#rpPerRow').value = rp.perRow || '2'; $('#rpQuality').value = rp.quality || 'std';
   $('#rpTitle').value = rpAutoTitle();
   $('#rpDrawing').checked = rp.drawing !== false; $('#rpDetail').checked = rp.detail !== false; $('#rpSnip').checked = rp.snip !== false;
+  $('#rpTeamRow').hidden = !teamsOf(p).length; $('#rpTeam').checked = rp.team !== false; // v2.13
   // v2.11: chuyển trạng thái + ghi số báo cáo lên điểm – Quản lý / Biên tập (dự án cá nhân: luôn được); Đóng góp, Chỉ xem: báo cáo nội bộ
   const canM = rpCanMark(p.id);
   $('#rpMarkRow').hidden = !canM; $('#rpMark').checked = canM && rp.mark !== false;
@@ -2963,7 +3294,7 @@ const rpMarkOn = () => !$('#rpMarkRow').hidden && $('#rpMark').checked;
 function saveRpForm() {
   if (!S.project) return;
   S.project.rp = { lang: $('#rpLang').value, summary: $('#rpSummary').value, st: $('#rpSt').value, perRow: $('#rpPerRow').value, quality: $('#rpQuality').value,
-    drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked,
+    drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked, team: $('#rpTeam').checked,
     mark: $('#rpMarkRow').hidden ? (S.project.rp?.mark !== false) : $('#rpMark').checked };
   DB.put('projects', S.project);
 }
@@ -2982,13 +3313,14 @@ $('#rpGo').onclick = async () => {
   const cfg = { title: $('#rpTitle').value.trim() || rpAutoTitle(), no: $('#rpNo').value.trim(), date: $('#rpDate').value || todayISO(),
     to: $('#rpTo').value.trim(), summary: $('#rpSummary').value.trim(), perRow: +$('#rpPerRow').value, quality: $('#rpQuality').value,
     drawing: $('#rpDrawing').checked, detail: $('#rpDetail').checked, snip: $('#rpSnip').checked,
-    dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang(), mark: rpMarkOn() && rpCanMark(p.id) };
+    dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang(), mark: rpMarkOn() && rpCanMark(p.id),
+    team: !$('#rpTeamRow').hidden && $('#rpTeam').checked };
   if (Cloud.isCloud(p.id) && !await teamReady(ms, cfg.dwgs)) return;
   const ok = await buildReport(cfg);
   if (ok && Cloud.isCloud(p.id) && !p.reported) { p.reported = true; await DB.put('projects', p); }
   if (ok && cfg.no && cfg.no === RP.autoNo) { p.seq = (p.seq || 1) + 1; await DB.put('projects', p); RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
 };
-window.__pm = { S, DB, ntQueue }; // ntQueue: v2.10, cho test
+window.__pm = { S, DB, ntQueue, zoomAt: (...a) => zoomAt(...a), fitView: () => fitView(), renderMarks: () => renderMarks(), passFilter: m => passFilter(m), ntDiff: (...a) => ntDiff(...a), ntLines: n => ntLines(n) }; // ntQueue: v2.10; còn lại: v2.13, cho test
 
 /** Team project: fetch drawings/photos not on this phone yet, warn about marks still waiting for a number. */
 async function teamReady(ms, dwgs) {
@@ -3076,7 +3408,8 @@ async function buildReport0(cfg, AL) {
     const rect = (x, yy, w, h, fill, stroke, bw = 0.6) => pg.drawRectangle({ x, y: H - yy - h, width: w, height: h,
       ...(fill ? { color: C(fill) } : {}), ...(stroke ? { borderColor: C(stroke), borderWidth: bw } : { borderWidth: 0 }) });
     const hline = (x1, x2, yy, col = LINE, t = 0.6) => pg.drawLine({ start: { x: x1, y: H - yy }, end: { x: x2, y: H - yy }, thickness: t, color: C(col) });
-    const sym = (cx, cyTop, r, m, label) => pdfSymbol(pg, cx, H - cyTop, r, m.cat ?? m, typeof m === 'string' ? '#64748b' : stOf(m).color, label, B, 0);
+    const sym = (cx, cyTop, r, m, label) => typeof m === 'object' && cfg.team && m.cat === WORK_CAT ? pdfTeamSymbol(pg, cx, H - cyTop, r, m, label, B, 0)
+      : pdfSymbol(pg, cx, H - cyTop, r, m.cat ?? m, typeof m === 'string' ? '#64748b' : stOf(m).color, label, B, 0);
     const wrap = (s, f, z, maxW, maxLines = 999) => {
       const outL = [];
       for (const para of N(s).split(/\r?\n/)) {
@@ -3153,7 +3486,8 @@ async function buildReport0(cfg, AL) {
     section(t("{0}. BẢNG TỔNG HỢP CÁC VỊ TRÍ GHI NHẬN", [roman[sec++ - 1]]));
     {
       const multiDwg = cfg.dwgs.length > 1;
-      const cols = [[t("Mã"), 54], [multiDwg ? t("Bản vẽ / trang") : t("Trang"), multiDwg ? 74 : 34], [t("Nội dung"), 0], [t("Phụ trách"), 76], [t("Hạn xử lý"), 54], [t("Trạng thái"), 62]];
+      const hasT = teamsOf(P).length > 0 && ms.some(m => m.cat === WORK_CAT); // v2.13: cột Phụ trách / Đội
+      const cols = [[t("Mã"), 54], [multiDwg ? t("Bản vẽ / trang") : t("Trang"), multiDwg ? 74 : 34], [t("Nội dung"), 0], [hasT ? t("Phụ trách / Đội") : t("Phụ trách"), hasT ? 88 : 76], [t("Hạn xử lý"), 54], [t("Trạng thái"), 62]];
       cols[2][1] = CW - cols.reduce((a, c) => a + c[1], 0);
       const xs = []; let acc = M; cols.forEach(c => { xs.push(acc); acc += c[1]; });
       const head = () => { rect(M, y, CW, 20, '#e2e8f0', LINE); cols.forEach((c, i) => textC(c[0], xs[i] + c[1] / 2, y + 13.5, B, 8, '#1e293b')); y += 20; };
@@ -3172,9 +3506,11 @@ async function buildReport0(cfg, AL) {
           const pl = wp ? wrap(t("{0}: {1}/{2}", [wp.w.name, wp.done, wp.total]) + (wp.last ? t(" – đã xong “{0}”", [wp.last.name]) : '') + (wp.next ? t(" – tiếp: “{0}”", [wp.next.name]) : ''), B, 8, cols[2][1] - 10, 2) : [];
           const nl = m.note ? wrap(m.note, R, 8.2, cols[2][1] - 10, 4) : [];
           const ol = wrap(m.owner || '—', R, 8.2, cols[3][1] - 8, 4);
+          const tml = hasT && m.cat === WORK_CAT ? wrap(markTeam(m) ? teamName(markTeam(m)) : t("Chưa giao đội"), B, 8, cols[3][1] - 16, 2) : [];
+          const otl = hasT ? otherSteps(m).flatMap(st => wrap(`+ ${teamName(stepTeam(m, st.id))}: ${st.name}`, R, 7.2, cols[3][1] - 8, 2)) : [];
           const dl = multiDwg ? wrap(dwgName(m.drawingId), R, 7.4, cols[1][1] - 8, 2) : [];
           const stl = wrap(t(st.label), B, 8, cols[5][1] - 6, 2);
-          const h = Math.max(tl.length * 12 + pl.length * 10.5 + nl.length * 10.5, ol.length * 10.5, dl.length * 9.5 + 10, 16) + 12;
+          const h = Math.max(tl.length * 12 + pl.length * 10.5 + nl.length * 10.5, ol.length * 10.5 + tml.length * 10.5 + otl.length * 9.5, dl.length * 9.5 + 10, 16) + 12;
           if (ensure(h)) head();
           cols.forEach((cc, i) => rect(xs[i], y, cc[1], h, null, LINE));
           sym(xs[0] + 11, y + 13, 7, m, nLabel(m));
@@ -3186,6 +3522,12 @@ async function buildReport0(cfg, AL) {
           pl.forEach(l => { text(l, xs[2] + 5, yy, B, 8, '#b45309'); yy += 10.5; });
           nl.forEach(l => { text(l, xs[2] + 5, yy, R, 8.2, '#475569'); yy += 10.5; });
           ol.forEach((l, i) => text(l, xs[3] + 4, y + 14 + i * 10.5, R, 8.2, DARK));
+          if (tml.length) {
+            const ty0 = y + 14 + ol.length * 10.5, mt = markTeam(m);
+            pg.drawCircle({ x: xs[3] + 7.5, y: H - (ty0 - 3), size: 3.2, color: pdfColor(mt ? teamColor(mt) : '#ffffff'), borderColor: pdfColor(mt ? teamColor(mt) : '#64748b'), borderWidth: 0.8 });
+            tml.forEach((l, i) => text(l, xs[3] + 14, ty0 + i * 10.5, B, 8, mt ? teamColor(mt) : MUTED));
+            otl.forEach((l, i) => text(l, xs[3] + 4, ty0 + tml.length * 10.5 + i * 9.5, R, 7.2, '#c2410c'));
+          }
           if (m.due) {
             textC(fmtISO(m.due), xs[4] + cols[4][1] / 2, y + 14, isOverdue(m) ? B : R, 8.2, isOverdue(m) ? '#dc2626' : DARK);
             if (isOverdue(m)) textC(t("Quá hạn"), xs[4] + cols[4][1] / 2, y + 24.5, R, 7, '#dc2626');
@@ -3227,10 +3569,12 @@ async function buildReport0(cfg, AL) {
         const rec = await DB.get('pdfs', d.id);
         const src = await PDFDocument.load(await rec.blob.arrayBuffer(), { ignoreEncryption: true, updateMetadata: false });
         const sf = await embedFonts(src);
-        annotateDoc(src, dm, sf.B);
+        annotateDoc(src, dm, sf.B, { team: cfg.team });
         const idx = [...new Set(dm.map(m => m.page - 1))].sort((a, b) => a - b);
         const copied = await out.copyPages(src, idx);
-        copied.forEach((p, i) => { out.addPage(p); kinds.push({ d, page: idx[i] + 1, cats: CAT_KEYS.filter(c => dm.some(m => m.cat === c && m.page === idx[i] + 1)) }); });
+        copied.forEach((p, i) => { const pm = dm.filter(m => m.page === idx[i] + 1); out.addPage(p);
+          kinds.push({ d, page: idx[i] + 1, cats: CAT_KEYS.filter(c => pm.some(m => m.cat === c)),
+            teams: cfg.team ? teamsOf(P).map(x => x.id).filter(id => pm.some(m => teamsIn(m).includes(id))) : [], oth: !!cfg.team && pm.some(hasOther) }); });
       }
     }
 
@@ -3261,12 +3605,14 @@ async function buildReport0(cfg, AL) {
         const st = stOf(m);
         const tl = wrap(m.title || t("(Chưa có tiêu đề)"), B, 11.5, CW - 34 - 90 - 50, 3);
         const meta = wrap([t("{0} · Bản vẽ: {1} (trang {2})", [t(KINDS[m.kind]), dwgName(m.drawingId), m.page]), t("Phụ trách: {0}", [m.owner || '—']),
+          ...(m.cat === WORK_CAT && teamsOf(P).length ? [t("Đội: {0}", [markTeam(m) ? teamName(markTeam(m)) : t("Chưa giao đội")])] : []),
           t("Hạn xử lý: {0}", [m.due ? fmtISO(m.due) + (isOverdue(m) ? t(" (quá hạn)") : '') : '—']), t("Ghi nhận: {0}", [fmtDate(m.created)])].join('   ·   '), R, 8.2, CW - 34);
         const nl = m.note ? wrap(m.note, R, 9.5, CW - 34) : [];
         const exs = CATS[m.cat].fields.filter(([k]) => (m.extra?.[k] || '').trim()).map(([k, l]) => ({ l: t(l), lines: wrap(m.extra[k], R, 9.2, CW - 34) }));
         { const wp = workProg(m); if (wp) exs.unshift({ l: t("Hạng mục thi công – {0} ({1}/{2})", [wp.w.name, wp.done, wp.total]), lines: wp.w.steps.flatMap((st, k) => {
           const d = m.steps?.[st.id];
-          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') : t("chưa làm")), R, 9.2, CW - 34);
+          const tm = d && teamsOf(P).length ? stepTeam(m, st.id) : '', oth = tm && markTeam(m) && tm !== markTeam(m);
+          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') + (tm ? ' · ' + teamName(tm) + (oth ? ' ' + t("(đội khác)") : '') : '') : t("chưa làm")), R, 9.2, CW - 34);
         }) }); }
         const cells = [];
         if (cfg.snip) cells.push({ snip: true, label: t("Vị trí trên bản vẽ (trang {0})", [m.page]) });
@@ -3345,8 +3691,11 @@ async function buildReport0(cfg, AL) {
       const mg = z * 0.9, base = strip / 2 + z * 0.36;
       const label = N(t("PHỤ LỤC 1 – {0} (trang {1})", [kind.d.name, kind.page]));
       const right = [];
-      kind.cats.forEach(c => right.push({ cat: c, t: t(CATS[c].name) })); right.push({ t: t("Trang {0}/{1}", [i + 1, total]), bold: true });
-      const rw = right.reduce((a, it) => a + tw(N(it.t), it.bold ? B : R, z * 0.9) + (it.cat ? z * 1.5 : 0) + z * 1.3, 0);
+      kind.cats.forEach(c => right.push({ cat: c, t: t(CATS[c].name) }));
+      (kind.teams || []).forEach(id => right.push({ dot: teamColor(id), t: teamName(id) })); // v2.13: chú giải màu đội
+      if (kind.oth) right.push({ dot: OTHER_COL, t: t("Có đội khác làm") });
+      right.push({ t: t("Trang {0}/{1}", [i + 1, total]), bold: true });
+      const rw = right.reduce((a, it) => a + tw(N(it.t), it.bold ? B : R, z * 0.9) + (it.cat || it.dot ? z * 1.5 : 0) + z * 1.3, 0);
       const lmax = dW - 2 * mg - rw - z;
       let lt = label; while (lt.length > 8 && tw(lt, B, z) > lmax) lt = lt.slice(0, -2);
       if (lt !== label) lt = lt.replace(/\s*\S?$/, '') + '…';
@@ -3358,6 +3707,7 @@ async function buildReport0(cfg, AL) {
         rx -= w; [tx, ty] = toUser(rx, base);
         DT(p, N(it.t), { x: tx, y: ty, size: z * 0.9, font: f, color: C(DARK), rotate: degrees(rot) });
         if (it.cat) { rx -= z * 0.85; const [cx, cy] = toUser(rx, strip / 2); pdfSymbol(p, cx, cy, z * 0.5, it.cat, '#475569', '', B, rot); rx -= z * 0.65; }
+        if (it.dot) { rx -= z * 0.85; const [cx, cy] = toUser(rx, strip / 2); p.drawCircle({ x: cx, y: cy, size: z * 0.42, color: pdfColor(it.dot), borderColor: window.PDFLib.rgb(1, 1, 1), borderWidth: z * 0.08 }); rx -= z * 0.65; }
         rx -= z * 1.3;
       }
       const [l1x, l1y] = toUser(0, strip), [l2x, l2y] = toUser(dW, strip);
@@ -3435,8 +3785,8 @@ function rpRefreshViews() {
    - Mỗi máy tự đánh dấu đã đọc; tắt thông báo theo từng dự án (lưu trong máy); thông báo quá 30 ngày tự xóa. */
 const NT = { proj: '', unread: false, limit: 200, items: [], q: Promise.resolve(), badgeT: null };
 const NT_KEEP = 30 * DAY, NT_MERGE = 15 * 60e3, NT_BULK = 50;
-const NT_ORDER = ['status', 'owner', 'due', 'step', 'photo', 'edit'];
-const NT_SKIP = new Set(['id', 'projectId', 'updated', 'eby', 'sv', 'by', 'byName', 'n', 'created', 'photoIds', 'steps', 'status', 'owner', 'due', 'deleted', 'deletedBy', 'reps']);
+const NT_ORDER = ['status', 'owner', 'team', 'due', 'step', 'steam', 'photo', 'edit'];
+const NT_SKIP = new Set(['id', 'projectId', 'updated', 'eby', 'sv', 'by', 'byName', 'n', 'created', 'photoIds', 'steps', 'status', 'owner', 'due', 'deleted', 'deletedBy', 'reps', 'team']);
 const ntMuted = () => { try { return new Set(JSON.parse(localStorage.getItem('pm.ntMute') || '[]')); } catch { return new Set(); } };
 const ntSetMuted = s => { try { localStorage.setItem('pm.ntMute', JSON.stringify([...s])); } catch {} };
 /** dự án này có được ghi thông báo không: dự án nhóm và chưa bị tắt */
@@ -3453,6 +3803,12 @@ function ntDiff(a, b, p) {
   const sa = a.steps || {}, sb = b.steps || {};
   const add = Object.keys(sb).filter(k => !sa[k]), rm = Object.keys(sa).filter(k => !sb[k]);
   if (add.length || rm.length) { const nm = {}; [...add, ...rm].forEach(k => { nm[k] = ntStepName(p, b.work ? b : a, k); }); ch.push({ f: 'step', add, rm, nm }); }
+  // v2.13: đội phụ trách, đội làm bước (lưu tên đội để thông báo vẫn đọc được khi đội bị đổi tên)
+  const tnm = id => id ? teamsOf(p).find(x => x.id === id)?.name || '?' : '';
+  if ((a.team || '') !== (b.team || '')) ch.push({ f: 'team', a: tnm(a.team), b: tnm(b.team) });
+  const st = Object.keys(sb).filter(k => sa[k] && sb[k] && (sa[k].team ?? a.team ?? '') !== (sb[k].team ?? b.team ?? ''))
+    .map(k => ({ s: ntStepName(p, b, k), b: tnm(sb[k].team ?? b.team) }));
+  if (st.length) ch.push({ f: 'steam', l: st });
   const pa = new Set(a.photoIds || []), pb = new Set(b.photoIds || []);
   const nAdd = (b.photoIds || []).filter(x => !pa.has(x)).length, nRm = (a.photoIds || []).filter(x => !pb.has(x)).length;
   if (nAdd) ch.push({ f: 'photo', n: nAdd });
@@ -3470,14 +3826,15 @@ function ntMerge(xs, ys) {
   for (const y of ys) {
     const x = out.find(c => c.f === y.f);
     if (!x) { out.push({ ...y }); continue; }
-    if (['status', 'owner', 'due'].includes(y.f)) x.b = y.b;
+    if (['status', 'owner', 'due', 'team'].includes(y.f)) x.b = y.b;
+    else if (y.f === 'steam') x.l = [...x.l.filter(o => !y.l.some(q => q.s === o.s)), ...y.l];
     else if (y.f === 'step') {
       for (const k of y.add) { const i = x.rm.indexOf(k); if (i >= 0) x.rm.splice(i, 1); else if (!x.add.includes(k)) x.add.push(k); }
       for (const k of y.rm) { const i = x.add.indexOf(k); if (i >= 0) x.add.splice(i, 1); else if (!x.rm.includes(k)) x.rm.push(k); }
       Object.assign(x.nm, y.nm);
     } else if (y.f === 'photo') x.n += y.n;
   }
-  return out.filter(c => !(['status', 'owner', 'due'].includes(c.f) && c.a === c.b) && !(c.f === 'step' && !c.add.length && !c.rm.length))
+  return out.filter(c => !(['status', 'owner', 'due', 'team'].includes(c.f) && c.a === c.b) && !(c.f === 'step' && !c.add.length && !c.rm.length))
     .sort((a, b) => NT_ORDER.indexOf(a.f) - NT_ORDER.indexOf(b.f));
 }
 const ntSnap = m => ({ code: markCode(m), cat: m.cat, title: m.title || '', did: m.drawingId || '', page: m.page || 1 });
@@ -3596,6 +3953,8 @@ function ntLines(n) {
     if (c.f === 'due') return t("Hạn xử lý: {0} → {1}", [c.a ? fmtISO(c.a) : t("(trống)"), c.b ? fmtISO(c.b) : t("(trống)")]);
     if (c.f === 'step') return [c.add.length ? t("Tick bước: {0}", [c.add.map(k => c.nm[k] || k).join(', ')]) : '', c.rm.length ? t("Bỏ tick bước: {0}", [c.rm.map(k => c.nm[k] || k).join(', ')]) : ''].filter(Boolean).join(' · ');
     if (c.f === 'photo') return t("Thêm {0} ảnh", [c.n]);
+    if (c.f === 'team') return t("Đội: {0} → {1}", [c.a || t("(chưa giao)"), c.b || t("(chưa giao)")]);
+    if (c.f === 'steam') return t("Đội làm bước: {0}", [c.l.map(o => `${o.s} → ${o.b || t("(chưa giao)")}`).join(', ')]);
     return t("Sửa nội dung");
   });
 }
@@ -3752,7 +4111,8 @@ const xDefNames = sheets => {
 async function buildXlsx(sheets, statusColors) {
   // style indexes: 1 header, 2 text, 3 centered text, 4 date, 5 number, 6 overdue (red bold), 7 title, 8 label, 9.. status colours
   const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', '<fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>',
-    ...statusColors.map(c => `<fill><patternFill patternType="solid"><fgColor rgb="FF${c.slice(1).toUpperCase()}"/></patternFill></fill>`)];
+    ...statusColors.map(c => `<fill><patternFill patternType="solid"><fgColor rgb="FF${c.slice(1).toUpperCase()}"/></patternFill></fill>`),
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF08A"/></patternFill></fill>']; // v2.13: ô vàng = bước do đội khác làm (style 9 + số màu trạng thái)
   const B = 'borderId="1" applyBorder="1"', A = '<alignment vertical="top" wrapText="1"/>';
   const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>',
     `<xf numFmtId="0" fontId="1" fillId="2" ${B} applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>`,
@@ -3763,7 +4123,8 @@ async function buildXlsx(sheets, statusColors) {
     `<xf numFmtId="0" fontId="3" fillId="0" ${B} applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="top"/></xf>`,
     `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" applyFont="1"/>`,
     `<xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf>`,
-    ...statusColors.map((c, i) => `<xf numFmtId="0" fontId="1" fillId="${3 + i}" ${B} applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="top" wrapText="1"/></xf>`)];
+    ...statusColors.map((c, i) => `<xf numFmtId="0" fontId="1" fillId="${3 + i}" ${B} applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="top" wrapText="1"/></xf>`),
+    `<xf numFmtId="0" fontId="0" fillId="${3 + statusColors.length}" ${B} applyFill="1" applyAlignment="1">${A}</xf>`];
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>
 <fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFDC2626"/><name val="Calibri"/></font><font><b/><sz val="15"/><name val="Calibri"/></font></fonts>
@@ -3788,9 +4149,10 @@ async function exportXlsx() {
   busy(t("Đang tạo file Excel…"));
   try {
     const P = S.project, stKeys = Object.keys(ST), stColors = [...new Set(stKeys.map(k => ST[k].color))];
-    const stStyle = m => 9 + stColors.indexOf(stOf(m).color);
+    const stStyle = m => 9 + stColors.indexOf(stOf(m).color), YEL = 9 + stColors.length;
+    const hasT = teamsOf(P).length > 0, tnm = id => id ? teamName(id) : ''; // v2.13: đội thi công
     const extraCols = [['proposal', "Đề xuất xử lý"], ['reply', "Phản hồi của các bên"], ['basis', "Căn cứ"], ['fix', "Yêu cầu / biện pháp khắc phục"]];
-    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), t("Báo cáo đã xuất"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
+    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), ...(hasT ? [t("Đội phụ trách"), t("Đội khác tham gia")] : []), t("Báo cáo đã xuất"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
     const rows = [head.map(h => ({ v: h, s: 1 }))];
     sortMarks(S.markers).forEach(m => rows.push([
       { v: markCode(m), s: 3 }, { v: t(CATS[m.cat].name), s: 2 }, { v: t(KINDS[m.kind]), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 },
@@ -3798,10 +4160,12 @@ async function exportXlsx() {
       ...extraCols.map(([k]) => ({ v: CATS[m.cat].fields.some(f => f[0] === k) ? m.extra?.[k] || '' : '', s: 2 })),
       { v: m.owner || '', s: 2 }, { v: m.due ? xSerialISO(m.due) : '', s: 4 }, { v: t(stOf(m).label), s: stStyle(m) },
       { v: workProg(m) ? `${workProg(m).w.name} ${progTxt(m)}` : '', s: 2 },
+      ...(hasT ? [{ v: m.cat === WORK_CAT ? tnm(markTeam(m)) : '', s: 2 },
+        { v: otherSteps(m).map(st => `${tnm(stepTeam(m, st.id))}: ${st.name}`).join('\n'), s: hasOther(m) ? YEL : 2 }] : []),
       { v: [...repsOf(m)].sort((a, b) => (a.at || 0) - (b.at || 0)).map(rpRefLabel).join('\n'), s: 2 }, // v2.11
       { v: isOverdue(m) ? t("Quá hạn") : '', s: 6 }, { v: m.photoIds.length, s: 5 },
       { v: m.created ? xSerialMs(m.created) : '', s: 4 }, { v: m.updated ? xSerialMs(m.updated) : '', s: 4 }, { v: m.byName || m.by || '', s: 2 }]));
-    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, 24, 10, 8, 12, 12, 20];
+    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, ...(hasT ? [16, 26] : []), 24, 10, 8, 12, 12, 20];
     const list = { name: t("Danh sách"), xml: xlsxSheet(rows, { widths }), filterRef: `$A$1:$${xCol(head.length - 1)}$${rows.length}` };
     // summary sheet
     const info = [[{ v: t("Danh sách điểm ghi nhận hiện trường"), s: 7 }], [],
@@ -3815,15 +4179,39 @@ async function exportXlsx() {
     const used = new Set(['Danh sách', 'Tổng hợp', t("Danh sách"), t("Tổng hợp")].map(x => x.toLowerCase())), wsheets = [];
     for (const w of worksOf(P)) {
       const ms = sortMarks(S.markers.filter(m => m.cat === WORK_CAT && m.work === w.id)); if (!ms.length) continue;
-      const wh = [t("Mã"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Phụ trách"), t("Trạng thái"), t("Tiến độ"), ...w.steps.map(st => st.name), t("Ghi chú")];
+      const wh = [t("Mã"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Phụ trách"), ...(hasT ? [t("Đội phụ trách")] : []), t("Trạng thái"), t("Tiến độ"), ...w.steps.map(st => st.name),
+        ...(hasT ? w.steps.map(st => t("Đội – {0}", [st.name])) : []), t("Ghi chú")];
       const wr = [wh.map(h => ({ v: h, s: 1 }))];
+      // ô vàng: bước do đội khác (≠ đội phụ trách) làm
+      const oth = (m, st) => { const x = stepTeam(m, st.id), mt = markTeam(m); return !!(x && mt && x !== mt); };
       ms.forEach(m => wr.push([{ v: markCode(m), s: 3 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 }, { v: m.title, s: 2 }, { v: m.owner || '', s: 2 },
+        ...(hasT ? [{ v: tnm(markTeam(m)), s: 2 }] : []),
         { v: t(stOf(m).label), s: stStyle(m) }, { v: progTxt(m), s: 5 },
-        ...w.steps.map(st => { const d = m.steps?.[st.id]; return { v: d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') : '', s: 2 }; }), { v: m.note, s: 2 }]));
+        ...w.steps.map(st => { const d = m.steps?.[st.id]; return { v: d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') : '', s: oth(m, st) ? YEL : 2 }; }),
+        ...(hasT ? w.steps.map(st => ({ v: tnm(stepTeam(m, st.id)), s: oth(m, st) ? YEL : 2 })) : []), { v: m.note, s: 2 }]));
       let nm = (w.name || 'Công tác').replace(/[\[\]:*?\/\\']/g, ' ').trim().slice(0, 28) || 'Sheet';
       let k = 2, base = nm; while (used.has(nm.toLowerCase())) nm = `${base.slice(0, 25)} (${k++})`;
       used.add(nm.toLowerCase());
-      wsheets.push({ name: nm, xml: xlsxSheet(wr, { widths: [9, 22, 7, 30, 18, 14, 9, ...w.steps.map(() => 22), 36] }), filterRef: `$A$1:$${xCol(wh.length - 1)}$${wr.length}` });
+      wsheets.push({ name: nm, xml: xlsxSheet(wr, { widths: [9, 22, 7, 30, 18, ...(hasT ? [16] : []), 14, 9, ...w.steps.map(() => 22), ...(hasT ? w.steps.map(() => 16) : []), 36] }), filterRef: `$A$1:$${xCol(wh.length - 1)}$${wr.length}` });
+    }
+    // v2.13: sheet "Theo đội" – mỗi đội: số điểm phụ trách / đã xong / có tham gia; rồi Đội × Công tác × Bước = số bước đã làm
+    if (hasT) {
+      const ht = S.markers.filter(m => m.cat === WORK_CAT), tl = [...teamsOf(P), { id: '', name: t("Chưa giao đội") }];
+      const tr = [[{ v: t("Tổng hợp theo đội thi công"), s: 7 }], [],
+        [t("Đội"), t("Điểm phụ trách"), t("Đã xong"), t("Điểm đội khác phụ trách mà đội có làm"), t("Số bước đã làm")].map(h => ({ v: h, s: 1 }))];
+      for (const x of tl) {
+        const main = ht.filter(m => markTeam(m) === x.id), help = x.id ? ht.filter(m => markTeam(m) !== x.id && teamsIn(m).includes(x.id)) : [];
+        const nSteps = ht.reduce((a, m) => { const p = workProg(m); return a + (p ? p.w.steps.filter(st => m.steps?.[st.id] && stepTeam(m, st.id) === x.id).length : 0); }, 0);
+        if (!main.length && !help.length && !nSteps && (x.off || !x.id)) continue;
+        tr.push([{ v: x.name, s: 2 }, { v: main.length, s: 5 }, { v: main.filter(isClosed).length, s: 5 }, { v: help.length, s: help.length ? YEL : 5 }, { v: nSteps, s: 5 }]);
+      }
+      tr.push([], [t("Đội"), t("Công tác"), t("Bước"), t("Số vị trí đã làm"), t("Trong đó trên điểm đội khác phụ trách")].map(h => ({ v: h, s: 1 })));
+      for (const x of tl) for (const w of worksOf(P)) for (const st of w.steps) {
+        const done = ht.filter(m => m.work === w.id && m.steps?.[st.id] && stepTeam(m, st.id) === x.id); if (!done.length) continue;
+        const o = done.filter(m => markTeam(m) && markTeam(m) !== x.id).length;
+        tr.push([{ v: x.name, s: 2 }, { v: w.name, s: 2 }, { v: st.name, s: 2 }, { v: done.length, s: 5 }, { v: o, s: o ? YEL : 5 }]);
+      }
+      wsheets.push({ name: t("Theo đội").slice(0, 28), xml: xlsxSheet(tr, { widths: [24, 22, 22, 22, 22], header: false, freeze: false }) });
     }
     const blob = await buildXlsx([list, ...wsheets, sum], stColors);
     unbusy();
@@ -4186,18 +4574,28 @@ $('#pgLabel').onclick = async () => {
   const n = parseInt(await promptBox(t("Đến trang (1–{0})", [S.doc.numPages]), String(S.pageNum)), 10); if (n) gotoPage(n);
 };
 $('#vTitleBox').onclick = () => renameDrawing(S.drawing);
+$('#btnColorBy').onclick = toggleColorBy;
 $('#btnViewMenu').onclick = () => menu([
   { label: t("Lập báo cáo PDF"), icon: 'i-export', action: () => openReport([S.drawing.id]) },
   { label: t("Xuất bản vẽ đã đánh dấu"), icon: 'i-doc', action: exportDrawingDialog },
   { label: t("Bộ lọc"), icon: 'i-filter', action: openFilter },
   { label: t("Công tác thi công ({0})", [worksOf(S.project).length]), icon: 'k-tick', action: worksDialog },
+  ...(teamsOf(S.project).length || Cloud.canEditWorks(S.project.id) ? [{ label: t("Đội thi công ({0})", [teamsOf(S.project).length]), icon: 'i-palette', action: teamsDialog }] : []),
   { label: t("Xuất danh sách Excel (.xlsx)"), icon: 'i-list', action: exportXlsx },
   { label: t("Tải ảnh hiện trường"), icon: 'i-dl', action: () => photosDialog(true) },
+  { label: t("Cỡ ký hiệu: {0}", [mkSizeName(S.mkSize)]), icon: 'i-pin', action: mkSizeDialog },
   '-',
   ...(!Cloud.isCloud(S.project.id) || Cloud.isManager(S.project.id) ? [{ label: t("Đánh số lại các điểm"), icon: 'i-pin', action: renumber }] : []),
   ...(Cloud.canManageDwg(S.project.id) ? [{ label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(S.drawing) }] : []),
   { label: t("Hướng dẫn sử dụng"), icon: 'i-search', action: showHelp },
 ]);
+const mkSizeName = k => ({ s: t("Nhỏ"), m: t("Vừa"), l: t("Lớn") })[k];
+function mkSizeDialog() {
+  menu(MK_SIZES_KEYS.map(k => ({ label: mkSizeName(k) + (S.mkSize === k ? ' ✓' : ''), icon: 'i-pin', action: () => {
+    S.mkSize = k; try { localStorage.setItem('pm.mksize', k); } catch {}
+    applyView(); renderMarks();
+  } })));
+}
 function langDialog() {
   modal({ title: 'Ngôn ngữ · Language · 语言', cls: 'lang-dlg',
     html: `<div class="lang-list">${Object.entries(LANGS).map(([k, l]) => `<button class="lang-opt ${getLang() === k ? 'on' : ''}" data-l="${k}"><b>${l}</b>${getLang() === k ? '<svg><use href="#i-check"/></svg>' : ''}</button>`).join('')}</div>

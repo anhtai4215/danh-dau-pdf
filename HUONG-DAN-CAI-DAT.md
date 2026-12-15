@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.12.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.13.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,22 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.13.0 – Đội thi công theo màu (Hiện trạng) + cỡ ký hiệu khi phóng to/thu nhỏ
+- **Khai báo đội** (chỉ Quản lý dự án): menu ⋮ của bản vẽ → **Đội thi công** → *+ Thêm đội*, đặt tên, chạm chấm màu để đổi màu. Đội đã dùng thì chỉ *Ngừng dùng* (dữ liệu cũ giữ nguyên).
+  Nếu đã có điểm Hiện trạng đặt tiêu đề kiểu "Đội 1", "Tổ kính", hộp này đề nghị **chuyển tiêu đề thành đội** (giao đúng đội cho các điểm đó, tiêu đề giữ nguyên; "Đội 1" không lẫn với "Đội 10").
+- **Giao đội cho điểm**: trong thẻ điểm Hiện trạng chọn ở hàng *Đội phụ trách* (Quản lý, Biên tập, và Đóng góp với điểm do mình tạo). Điểm mới tự lấy đội dùng lần trước.
+  Bảng quản lý: nút đội trên từng dòng + **Giao đội…** cho nhiều điểm cùng lúc.
+- **Tick bước**: *Xong bước này* ghi luôn đội phụ trách. Bước do đội khác làm thì bấm **▸** cạnh nút để chọn đội (chỉ đổi cho bước đó). Quản lý/Biên tập chạm tên đội trên bước đã tick để sửa.
+  Điểm có bước do đội khác làm: dòng nhắc vàng trong thẻ, bước đó tô vàng, ký hiệu có **chấm cam**. Đổi đội phụ trách thì các bước cũ vẫn tính cho đội cũ.
+- **Bản vẽ**: nút **bảng màu** trên thanh trên cùng (chỉ hiện khi dự án có đội) gạt giữa *tô theo trạng thái* và *tô theo đội*. Theo đội: lõi lục giác màu đội phụ trách (chưa giao = trắng viền đứt),
+  vòng ngoài chia theo bước, mỗi đoạn màu đội đã làm (xám = chưa làm). Bảng chú giải góc dưới: số điểm phụ trách / tham gia, chưa giao, có đội khác làm; chạm một dòng để làm nổi các điểm đó.
+- **Bộ lọc**: đội (chọn nhiều, tính theo đội phụ trách hoặc có tham gia làm bước) và *Có bước do đội khác làm*.
+- **Excel**: cột *Đội phụ trách*, *Đội khác tham gia*; sheet công tác có cột đội từng bước (ô vàng = đội khác); sheet mới **Theo đội** (đội × công tác × bước).
+- **Báo cáo PDF**: tùy chọn *Tô màu Hiện trạng theo đội*; bảng tổng hợp có cột *Phụ trách / Đội*; Phụ lục 2 ghi đội ở từng bước; dải chú giải bản vẽ có màu đội.
+- **Cỡ ký hiệu khi phóng to/thu nhỏ**: trước đây ký hiệu luôn giữ một cỡ trên màn hình nên khi xem toàn bản vẽ thì trông quá to, phóng to thì quá nhỏ; dấu tick lại to/nhỏ theo bản vẽ nên lệch với số của nó.
+  Nay ký hiệu nhỏ lại khi thu nhỏ và lớn dần khi phóng to (có giới hạn); số trên dấu tick theo cỡ ô tick. Menu ⋮ → **Cỡ ký hiệu**: Nhỏ / Vừa / Lớn (nhớ trên máy).
+- Dự án nhóm: danh sách đội đồng bộ như danh sách công tác (chỉ Quản lý sửa). **Luật Firebase (firestore.rules) không đổi.**
 
 ## Có gì mới trong bản 2.12.0 – Bảng quản lý: nhóm theo bản vẽ + bộ lọc mới
 - **Nhóm theo bản vẽ** với mọi kiểu sắp xếp (sắp xếp áp dụng trong từng nhóm). Mỗi nhóm có dòng tiêu đề: tên bản vẽ · số điểm · chưa xong · quá hạn; dòng này dính trên đầu khi cuộn.

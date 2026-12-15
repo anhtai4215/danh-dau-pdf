@@ -20,6 +20,9 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="currentColor"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18c1.2 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.7-1.7H16a5 5 0 005-5C21 6.4 17 3 12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="7.5" cy="11" r="1.5" fill="currentColor"/><circle cx="10.5" cy="7" r="1.5" fill="currentColor"/><circle cx="15" cy="7.5" r="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="4.5" cy="6" r="1.5" fill="currentColor"/><circle cx="4.5" cy="12" r="1.5" fill="currentColor"/><circle cx="4.5" cy="18" r="1.5" fill="currentColor"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 22s7-6.6 7-12a7 7 0 10-14 0c0 5.4 7 12 7 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.6" fill="currentColor"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
@@ -120,6 +123,7 @@
   <header class="topbar">
     <button class="icon-btn" id="btnBack" aria-label="Quay lại"><svg><use href="#i-back"/></svg></button>
     <div class="title-2 tap" id="vTitleBox"><b id="vTitle">Bản vẽ</b><small id="vSub"></small></div>
+    <button class="icon-btn" id="btnColorBy" aria-label="Tô màu theo đội" hidden><svg><use href="#i-palette"/></svg></button>
     <button class="icon-btn badge-btn" id="btnList" aria-label="Danh sách"><svg><use href="#i-list"/></svg><span id="listCount">0</span></button>
     <button class="icon-btn" id="btnViewMenu" aria-label="Menu"><svg><use href="#i-more"/></svg></button>
   </header>
@@ -132,6 +136,7 @@
     </div>
     <div id="hint" class="hint" hidden></div>
     <div id="filterBar" class="filter-bar" hidden></div>
+    <div id="teamLegend" class="tm-leg" hidden></div>
     <div id="pageLoading" class="page-loading" hidden><div class="spinner"></div></div>
   </div>
   <div id="toolbar" class="toolbar" hidden>
@@ -169,6 +174,7 @@
     <p class="ro-note" id="shRo" hidden></p>
     <div class="cat-row" id="shCats"></div>
     <div class="work-row" id="shWorkRow" hidden></div>
+    <div class="team-row" id="shTeamRow" hidden></div>
     <div class="status-row" id="shStatus"></div>
     <div class="steps-box" id="shSteps" hidden></div>
     <div class="row2">
@@ -263,6 +269,7 @@
     <div class="mg-bbtns">
       <button class="btn" id="mgBStatus">Trạng thái…</button>
       <button class="btn" id="mgBOwner">Phụ trách…</button>
+      <button class="btn" id="mgBTeam">Giao đội…</button>
       <button class="btn" id="mgBDue">Hạn xử lý…</button>
       <button class="link-btn" id="mgBClear">Bỏ chọn</button>
     </div>
@@ -341,6 +348,7 @@
       <label class="ck"><input type="checkbox" id="rpDrawing" checked><span><b>Phụ lục 1</b> – Bản vẽ có ký hiệu đánh dấu</span></label>
       <label class="ck"><input type="checkbox" id="rpDetail" checked><span><b>Phụ lục 2</b> – Chi tiết từng điểm kèm ảnh hiện trường</span></label>
       <label class="ck"><input type="checkbox" id="rpSnip" checked><span>Kèm ảnh trích vị trí trên bản vẽ</span></label>
+      <label class="ck" id="rpTeamRow" hidden><input type="checkbox" id="rpTeam" checked><span><b>Tô màu Hiện trạng theo đội</b><small>Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.</small></span></label>
       <div class="row2">
         <label class="fld"><span>Số ảnh mỗi hàng</span><select id="rpPerRow"><option value="2">2 ảnh (to, rõ)</option><option value="3">3 ảnh (gọn)</option></select></label>
         <label class="fld"><span>Chất lượng ảnh</span><select id="rpQuality"><option value="std">Tiêu chuẩn (file nhẹ)</option><option value="high">Cao (file nặng)</option></select></label>

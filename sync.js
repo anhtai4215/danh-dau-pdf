@@ -13,8 +13,8 @@ export const ROLE_HINT = {
   contrib: 'Tạo điểm, chỉ sửa điểm do mình tạo',
   viewer: 'Chỉ xem và xuất báo cáo',
 };
-const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works'];
-const MANAGER_ONLY_P = ['works']; // v2.8: danh sách công tác thi công – chỉ Quản lý dự án được sửa
+const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works', 'teams'];
+const MANAGER_ONLY_P = ['works', 'teams']; // v2.8: danh sách công tác thi công; v2.13: đội thi công – chỉ Quản lý dự án được sửa
 const COLLS = ['drawings', 'markers', 'photos'];
 const KEEP_DAYS = 90, DAY = 864e5;
 const pad2 = n => String(n).padStart(2, '0');
