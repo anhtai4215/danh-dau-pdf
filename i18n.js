@@ -955,7 +955,14 @@ const D = { en: {
 "Tô màu theo đội": "Colour by crew",
 "Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "Symbol core in the assigned crew's colour, outer ring per step, orange dot when another crew worked.",
 "Lùi": "Back",
-"Tới": "Forward"
+"Tới": "Forward",
+"cập nhật hôm nay": "updated today",
+"cập nhật hôm qua": "updated yesterday",
+"cập nhật 7 ngày qua": "updated in last 7 days",
+"cập nhật 30 ngày qua": "updated in last 30 days",
+"cập nhật {0} – {1}": "updated {0} – {1}",
+"cập nhật": "updated",
+"Lần cập nhật gần nhất": "Last updated"
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -1911,7 +1918,14 @@ const D = { en: {
 "Tô màu theo đội": "按班组着色",
 "Lõi ký hiệu màu đội phụ trách, vòng ngoài theo bước, chấm cam khi có đội khác làm.": "符号中心为负责班组颜色，外圈按步骤显示，有其他班组施工时显示橙点。",
 "Lùi": "向左",
-"Tới": "向右"
+"Tới": "向右",
+"cập nhật hôm nay": "今天更新",
+"cập nhật hôm qua": "昨天更新",
+"cập nhật 7 ngày qua": "最近7天更新",
+"cập nhật 30 ngày qua": "最近30天更新",
+"cập nhật {0} – {1}": "更新于 {0} – {1}",
+"cập nhật": "更新",
+"Lần cập nhật gần nhất": "最近更新"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

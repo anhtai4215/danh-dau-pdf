@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.13.1';
+const APP_VERSION = '2.14.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -497,7 +497,7 @@ const S = {
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' },
+  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' },
   sel: null, // v2.7: Set id bản vẽ đang chọn ở màn hình dự án (null = không ở chế độ chọn)
 };
 S.mkSize = 'm';
@@ -1556,12 +1556,14 @@ function markGeom(m, toDisp) {
 }
 /* v2.12: bộ lọc thêm sts (bước trạng thái cụ thể), owners (nhiều người; '' = chưa giao), due ('over' quá hạn | 'soon' đến hạn trong 7 ngày | 'none' chưa đặt hạn),
    rep ('none' chưa xuất | 'any' đã xuất | 'r:<id báo cáo>'), photo ('yes' | 'no'). Thay cho owner (một người) và over (quá hạn) của bản cũ. */
-const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' });
+const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' });
 const stKey = m => ST[m.status] ? m.status : flowOf(m.cat)[0];
 const isDueSoon = m => { if (!m.due || isClosed(m)) return false; const td = todayISO(); return m.due >= td && m.due <= isoDay(Date.now() + 7 * DAY); };
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const isoDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** [from, to) in ms for the "recorded date" filter, or null when not filtering by date. */
+// v2.14: f.dby – 'c' = theo ngày tạo (m.created, như cũ) | 'u' = theo lần cập nhật gần nhất (m.updated – mọi lần sửa: nội dung, trạng thái, tick bước, ảnh, đội, xuất báo cáo…)
+const dateOf = (m, f) => f.dby === 'u' ? (m.updated || m.created || 0) : (m.created || 0);
 function dateRange(f) {
   const today = dayStart();
   switch (f.dmode) {
@@ -1580,7 +1582,7 @@ function dateRange(f) {
 }
 const passFilter = m => {
   const f = S.filter;
-  const dr = dateRange(f); if (dr && !((m.created || 0) >= dr[0] && (m.created || 0) < dr[1])) return false;
+  const dr = dateRange(f); if (dr) { const d = dateOf(m, f); if (!(d >= dr[0] && d < dr[1])) return false; }
   if (f.cats.length && !f.cats.includes(m.cat)) return false;
   if (f.st === 'open' && isClosed(m)) return false;
   if (f.st === 'closed' && !isClosed(m)) return false;
@@ -2546,8 +2548,11 @@ function filterSummary(proj = false) {
   if (f.work) { const w = worksOf(S.project).find(x => x.id === f.work), st = w?.steps.find(x => x.id === f.step); parts.push((w?.name || '?') + (st ? ' – ' + t("chưa xong “{0}”", [st.name]) : '')); }
   if (f.teams?.length) { const nm = f.teams.map(x => x ? teamName(x) : t("chưa giao đội")).join(', '); parts.push(f.tmode === 'any' ? t("có tham gia: {0}", [nm]) : t("đội phụ trách: {0}", [nm])); }
   if (f.toth) parts.push(t("có đội khác làm"));
-  if (dateRange(f)) parts.push({ today: t("ghi nhận hôm nay"), yest: t("ghi nhận hôm qua"), '7': t("ghi nhận 7 ngày qua"), '30': t("ghi nhận 30 ngày qua") }[f.dmode] ||
-    t("ghi nhận {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…']));
+  if (dateRange(f)) parts.push(f.dby === 'u'
+    ? ({ today: t("cập nhật hôm nay"), yest: t("cập nhật hôm qua"), '7': t("cập nhật 7 ngày qua"), '30': t("cập nhật 30 ngày qua") }[f.dmode] ||
+      t("cập nhật {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…']))
+    : ({ today: t("ghi nhận hôm nay"), yest: t("ghi nhận hôm qua"), '7': t("ghi nhận 7 ngày qua"), '30': t("ghi nhận 30 ngày qua") }[f.dmode] ||
+      t("ghi nhận {0} – {1}", [f.dfrom ? fmtISO(f.dfrom) : '…', f.dto ? fmtISO(f.dto) : '…'])));
   return parts.join(' · ');
 }
 function updateFilterUI() {
@@ -2571,7 +2576,10 @@ async function openFilter(proj = false) {
   const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])], teams: [...(S.filter.teams || [])] };
   const dwgGrp = proj && S.drawings.length > 1 ? `<div class="grp"><span>${esc(t("Bản vẽ"))}</span><div class="chips dwg-chips" id="fDwgs">${S.drawings.map(d => `<button class="chip lt ${f.dwgs.includes(d.id) ? 'on' : ''}" data-w="${d.id}"><span>${esc(d.name)}</span></button>`).join('')}</div></div>` : '';
   const DM = [['all', t("Tất cả")], ['today', t("Hôm nay")], ['yest', t("Hôm qua")], ['7', t("7 ngày qua")], ['30', t("30 ngày qua")], ['range', t("Chọn ngày…")]];
-  const dateGrp = `<div class="grp"><span>${esc(t("Ngày ghi nhận"))}</span><div class="chips" id="fDate">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
+  // v2.14: chọn mốc thời gian – ngày tạo hay lần cập nhật gần nhất
+  const DBY = [['c', t("Ngày tạo")], ['u', t("Lần cập nhật gần nhất")]];
+  const dateGrp = `<div class="grp"><span>${esc(t("Thời gian"))}</span><div class="chips" id="fDby">${DBY.map(([k, l]) => `<button class="chip lt ${f.dby === k ? 'on' : ''}" data-k="${k}">${esc(l)}</button>`).join('')}</div>
+      <div class="chips" id="fDate" style="margin-top:6px">${DM.map(([k, l]) => `<button class="chip lt ${f.dmode === k ? 'on' : ''}" data-d="${k}">${esc(l)}</button>`).join('')}</div>
       <div class="drange" id="fRange" ${f.dmode === 'range' ? '' : 'hidden'}><label><span>${esc(t("Từ ngày"))}</span><input type="date" id="fFrom" value="${f.dfrom}"></label><label><span>${esc(t("Đến ngày"))}</span><input type="date" id="fTo" value="${f.dto}"></label></div></div>`;
   const owners = [...new Set(S.markers.map(m => (m.owner || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const chipGrp = (title, id, items, on, multi) => `<div class="grp"><span>${esc(title)}</span><div class="chips${multi ? ' multi' : ''}" id="${id}">${items.map(([k, l, dot]) => `<button class="chip lt ${on(k) ? 'on' : ''}" data-k="${esc(k)}">${dot ? `<i class="st-dot" style="background:${dot}"></i>` : ''}${esc(l)}</button>`).join('')}</div></div>`;
@@ -2616,7 +2624,7 @@ async function openFilter(proj = false) {
       b.querySelectorAll('#fSt button').forEach(x => x.onclick = () => { f.st = x.dataset.s; b.querySelectorAll('#fSt button').forEach(y => y.classList.toggle('on', y === x)); });
       // v2.12: nhóm chọn nhiều (sts, owners) và chọn một (due, photo)
       [['#fSts', 'sts'], ['#fOwners', 'owners'], ['#fTeams', 'teams']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
-      [['#fDue', 'due'], ['#fPhoto', 'photo'], ['#fTmode', 'tmode'], ['#fToth', 'toth']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
+      [['#fDue', 'due'], ['#fPhoto', 'photo'], ['#fTmode', 'tmode'], ['#fToth', 'toth'], ['#fDby', 'dby']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
       b.querySelectorAll('#fDate button').forEach(x => x.onclick = () => {
         f.dmode = x.dataset.d; b.querySelectorAll('#fDate button').forEach(y => y.classList.toggle('on', y === x));
         $('#fRange').hidden = f.dmode !== 'range';

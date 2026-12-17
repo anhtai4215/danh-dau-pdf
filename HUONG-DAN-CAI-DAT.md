@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.13.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.14.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -54,7 +54,7 @@ Trong thẻ chi tiết: đổi loại (mã tự cấp lại), đổi trạng th�
 
 Nút phễu ở thanh dưới, trong Danh sách hoặc Bảng quản lý: lọc theo **loại** (chọn nhiều), **trạng thái** (chưa xong / đã xong),
 **bước trạng thái** cụ thể (chọn nhiều), **hạn xử lý** (quá hạn / đến hạn trong 7 ngày / chưa đặt hạn), **phụ trách** (chọn nhiều, có *Chưa giao phụ trách*),
-**người tạo**, **ngày ghi nhận**, **báo cáo** (chưa xuất / đã xuất / theo số báo cáo), **ảnh** (có / chưa có).
+**người tạo**, **thời gian** (theo *Ngày tạo* hoặc *Lần cập nhật gần nhất*: hôm nay / hôm qua / 7 ngày / 30 ngày / chọn ngày), **báo cáo** (chưa xuất / đã xuất / theo số báo cáo), **ảnh** (có / chưa có).
 Áp dụng cho ký hiệu trên bản vẽ, danh sách, Bảng quản lý và nút xuất nhanh bản vẽ.
 
 ## Báo cáo PDF gửi các bên
@@ -121,6 +121,11 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.14.0 – Lọc theo thời gian cập nhật
+- Bộ lọc > nhóm **Thời gian** có thêm lựa chọn **Lần cập nhật gần nhất** bên cạnh **Ngày tạo** (mặc định, như trước).
+- Kết hợp với Hôm nay / Hôm qua / 7 ngày qua / 30 ngày qua / Chọn ngày… để xem những điểm vừa được sửa: đổi nội dung, trạng thái, tick bước, thêm/xóa ảnh, đổi đội, xuất báo cáo, kể cả thay đổi do người khác gửi lên (dự án nhóm).
+- Thanh lọc ghi rõ "cập nhật hôm nay", "cập nhật 7 ngày qua"…; áp dụng cho bản vẽ, danh sách, Bảng quản lý, màn hình dự án, xuất nhanh bản vẽ và báo cáo PDF (ô "chỉ lấy điểm theo bộ lọc"). File Excel vẫn xuất đủ mọi điểm như trước, có sẵn cột ngày sửa để lọc trong Excel. Bấm **Bỏ lọc** thì trở về *Ngày tạo*.
 
 ## Bản 2.13.1 – hàng chọn đội có thanh trượt
 - Thẻ điểm Hiện trạng: khi có nhiều đội không đủ chỗ, hàng *Đội phụ trách* có nút **‹ ›** hai đầu và **thanh trượt** bên dưới (kéo, chạm rãnh, lăn chuột hoặc kéo hàng chip bằng chuột). Đội đang chọn luôn được đưa vào tầm nhìn.
