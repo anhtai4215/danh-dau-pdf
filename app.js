@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.14.0';
+const APP_VERSION = '2.15.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -101,6 +101,25 @@ const lastWorkKey = () => 'pm.lastWork.' + (S.project?.id || '');
 const TEAM_COLORS = ['#2563eb', '#9333ea', '#ea580c', '#0d9488', '#db2777', '#854d0e', '#0891b2', '#65a30d', '#475569', '#be123c'];
 const OTHER_COL = '#f97316', NOTEAM_COL = '#94a3b8';
 const teamsOf = p => Array.isArray(p?.teams) ? p.teams : [];
+/* v2.15: NHÓM BẢN VẼ – project.groups = [{id, name}] (thứ tự = thứ tự hiển thị; dự án nhóm chỉ Quản lý sửa), bản vẽ d.grp.
+   d.grp trống / không có / trỏ tới nhóm đã xóa = "Chưa phân nhóm" → xóa nhóm không phải sửa bản vẽ nào. */
+const groupsOf = p => Array.isArray(p?.groups) ? p.groups : [];
+const grpOf = d => (d?.grp && groupsOf(S.project).some(g => g.id === d.grp)) ? d.grp : '';
+const grpName = id => id ? groupsOf(S.project).find(g => g.id === id)?.name || '' : '';
+const dwgGrpName = did => grpName(grpOf(S.drawings.find(d => d.id === did)));
+/** S.drawings theo thứ tự nhóm (nhóm 1, nhóm 2…, Chưa phân nhóm), trong nhóm theo ngày thêm – Bảng quản lý, báo cáo dùng chung thứ tự này */
+function sortDrawings() {
+  const gs = groupsOf(S.project).map(g => g.id), gi = d => { const i = gs.indexOf(grpOf(d)); return i < 0 ? gs.length : i; };
+  S.drawings.sort((a, b) => gi(a) - gi(b) || a.created - b.created);
+}
+const canEditGroups = pid => Cloud.canEditWorks(pid); // dự án cá nhân hoặc Quản lý dự án nhóm
+/** nhóm đang thu gọn trên màn hình dự án (nhớ trên máy, theo dự án) */
+const dgShutGet = pid => { try { return new Set(JSON.parse(localStorage.getItem('pm.dgShut') || '{}')[pid] || []); } catch { return new Set(); } };
+function dgShutSet(pid, set) {
+  let o = {}; try { o = JSON.parse(localStorage.getItem('pm.dgShut') || '{}') || {}; } catch {}
+  if (set.size) o[pid] = [...set]; else delete o[pid];
+  try { localStorage.setItem('pm.dgShut', JSON.stringify(o)); } catch {}
+}
 const activeTeams = p => teamsOf(p).filter(x => !x.off);
 const teamById = id => id ? teamsOf(S.project).find(x => x.id === id) || null : null;
 const teamName = id => id ? teamById(id)?.name || '?' : '';
@@ -497,7 +516,7 @@ const S = {
   drawing: null, pdfBlob: null, doc: null, pageNum: 1, page: null, base: null, baseRes: 1,
   view: { s: 1, tx: 0, ty: 0 },
   addMode: false, tool: { cat: 'VM', kind: 'point' }, moveId: null, cur: null, showThumbs: false,
-  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' },
+  filter: { cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], grps: [], work: '', step: '', teams: [], tmode: 'main', toth: '' },
   sel: null, // v2.7: Set id bản vẽ đang chọn ở màn hình dự án (null = không ở chế độ chọn)
 };
 S.mkSize = 'm';
@@ -649,7 +668,7 @@ async function openProject(pid) {
   try {
     const p = await DB.get('projects', pid); if (!p) throw new Error(t("Không tìm thấy dự án"));
     S.project = p;
-    S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created);
+    S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created); sortDrawings();
     S.markers = await DB.byIdx('markers', 'projectId', pid);
     S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
     S.filter = emptyFilter(); S.sel = null;
@@ -684,6 +703,8 @@ function renderProject() {
   }
   // v2.7: thống kê theo bộ lọc của dự án; bấm vào một loại → danh sách các điểm của loại đó trong toàn dự án
   if (S.filter.dwgs?.length) S.filter.dwgs = S.filter.dwgs.filter(id => S.drawings.some(d => d.id === id));
+  if (S.filter.grps?.length) S.filter.grps = S.filter.grps.filter(g => !g || groupsOf(p).some(x => x.id === g)); // nhóm đã bị xóa
+  sortDrawings();
   const fOn = filterActive(true), pool = fOn ? S.markers.filter(passProj) : S.markers;
   $('#pjFilterDot').hidden = !fOn;
   const fb = $('#pjFilterBar'); fb.hidden = !fOn;
@@ -707,7 +728,7 @@ function renderProject() {
   $('#pjSelect span').textContent = S.sel ? t("Xong") : t("Chọn");
   renderSelBar();
   const list = $('#dwgList'); list.innerHTML = '';
-  S.drawings.forEach(d => {
+  const card = d => {
     const mk = S.markers.filter(m => m.drawingId === d.id), open = mk.filter(m => !isClosed(m)).length;
     const el = document.createElement('div'); el.className = 'proj'; el.setAttribute('role', 'button');
     el.innerHTML = t("<div class=\"th\" style=\"background-image:url('{0}')\"></div>\n      <div class=\"info\"><div class=\"name\">{1}</div><div class=\"meta\">{2} trang · {3} điểm{4}</div>\n      <div class=\"dots\">{5}</div></div>\n      <button class=\"icon-btn dark more\" aria-label=\"Tùy chọn\"><svg><use href=\"#i-more\"/></svg></button>", [blobURL('dt' + d.id, d.thumb), esc(d.name), d.pages, mk.length, mk.length ? t(" · {0} chưa xong", [open]) : '', CAT_KEYS.map(c => { const n = mk.filter(m => m.cat === c).length; return n ? `<span class="dot">${catIcon(c, '#64748b', 'cat-ic sm')}${n}</span>` : ''; }).join('')]);
@@ -716,8 +737,33 @@ function renderProject() {
       el.insertAdjacentHTML('afterbegin', '<span class="sel-ck"><svg><use href="#i-check"/></svg></span>');
       el.onclick = () => { if (S.sel.has(d.id)) S.sel.delete(d.id); else S.sel.add(d.id); el.classList.toggle('picked', S.sel.has(d.id)); renderSelBar(); };
     } else el.onclick = e => { if (e.target.closest('.more')) drawingMenu(d); else openDrawing(d.id); };
-    list.appendChild(el);
-  });
+    return el;
+  };
+  // v2.15: có nhóm → mỗi nhóm một khối thu gọn / mở được; "Chưa phân nhóm" ở cuối
+  const gs = groupsOf(p), useG = gs.length > 0;
+  list.classList.toggle('grouped', useG);
+  $('#pjGroups').hidden = !(useG || canEditGroups(p.id)) || !!S.sel;
+  if (!useG) { S.drawings.forEach(d => list.appendChild(card(d))); return; }
+  const shut = dgShutGet(p.id);
+  for (const g of [...gs, { id: '', name: t("Chưa phân nhóm") }]) {
+    const ds = S.drawings.filter(d => grpOf(d) === g.id);
+    if (!g.id && !ds.length) continue;
+    const ids = new Set(ds.map(d => d.id)), mk = S.markers.filter(m => ids.has(m.drawingId)), open = mk.filter(m => !isClosed(m)).length;
+    const key = g.id || '_', isShut = shut.has(key) && ds.length > 0;
+    const nSel = S.sel ? ds.filter(d => S.sel.has(d.id)).length : 0;
+    const h = document.createElement('div'); h.className = 'dg-head' + (isShut ? '' : ' open') + (g.id ? '' : ' none'); h.dataset.g = key;
+    h.innerHTML = (S.sel && ds.length ? `<button class="dg-ck ${nSel === ds.length ? 'on' : nSel ? 'part' : ''}" aria-label="${esc(t("Chọn cả nhóm"))}"><svg><use href="#i-check"/></svg></button>` : '') +
+      `<button class="dg-tog" aria-expanded="${!isShut}"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <b>${esc(g.name)}</b><span class="dg-n">${esc(t("{0} bản vẽ", [ds.length]))}${mk.length ? ' · ' + esc(t("{0} điểm", [mk.length])) : ''}${open ? ` · <em>${esc(t("{0} chưa xong", [open]))}</em>` : ''}</span></button>`;
+    h.querySelector('.dg-tog').onclick = () => { if (!ds.length) return; const s2 = dgShutGet(p.id); if (s2.has(key)) s2.delete(key); else s2.add(key); dgShutSet(p.id, s2); renderProject(); };
+    const ck = h.querySelector('.dg-ck');
+    if (ck) ck.onclick = () => { const all = ds.every(d => S.sel.has(d.id)); ds.forEach(d => all ? S.sel.delete(d.id) : S.sel.add(d.id)); renderProject(); };
+    list.appendChild(h);
+    if (!ds.length) { const e = document.createElement('div'); e.className = 'dg-empty'; e.textContent = t("Chưa có bản vẽ nào trong nhóm này"); list.appendChild(e); continue; }
+    if (isShut) continue;
+    const box = document.createElement('div'); box.className = 'proj-list dg-box';
+    ds.forEach(d => box.appendChild(card(d))); list.appendChild(box);
+  }
 }
 /* ---------- v2.7: chọn nhiều bản vẽ → báo cáo / nhân bản / sao chép sang dự án khác ---------- */
 function enterSel(firstId) {
@@ -733,8 +779,9 @@ function renderSelBar() {
   const n = S.sel.size, all = S.drawings.length;
   $('#pjSelCount').textContent = t("Đã chọn {0}/{1} bản vẽ", [n, all]);
   $('#pjSelAll').textContent = n === all && all ? t("Bỏ chọn tất cả") : t("Chọn tất cả");
-  ['#pjSelReport', '#pjSelDup', '#pjSelCopy'].forEach(sel => { $(sel).disabled = !n; });
+  ['#pjSelReport', '#pjSelDup', '#pjSelCopy', '#pjSelGrp'].forEach(sel => { $(sel).disabled = !n; });
   $('#pjSelDup').hidden = !Cloud.canManageDwg(S.project.id);
+  $('#pjSelGrp').hidden = !canMoveGrp(S.project.id); // v2.15
 }
 const selIds = () => S.drawings.filter(d => S.sel?.has(d.id)).map(d => d.id); // giữ thứ tự bản vẽ trong dự án
 $('#pjSelect').onclick = () => S.sel ? closeLayer('select') : enterSel();
@@ -743,6 +790,8 @@ $('#pjSelAll').onclick = () => { if (S.sel.size === S.drawings.length) S.sel.cle
 $('#pjSelReport').onclick = () => openReport(selIds());
 $('#pjSelDup').onclick = () => copyDialog(selIds(), true);
 $('#pjSelCopy').onclick = () => copyDialog(selIds(), false);
+$('#pjSelGrp').onclick = () => moveToGroup(selIds());
+$('#pjGroups').onclick = () => groupsDialog();
 async function renderReports() {
   const box = $('#rptList'); if (!box || !S.project) return;
   const rs = (await DB.byIdx('reports', 'projectId', S.project.id)).sort((a, b) => b.created - a.created);
@@ -810,6 +859,7 @@ function drawingMenu(d) {
     { label: t("Mở bản vẽ"), icon: 'i-doc', action: () => openDrawing(d.id) },
     { label: t("Đổi tên bản vẽ"), icon: 'i-edit', action: () => renameDrawing(d) },
     ...common,
+    ...(canMoveGrp(S.project.id) ? [{ label: grpOf(d) ? t("Chuyển nhóm (đang ở: {0})", [grpName(grpOf(d))]) : t("Chuyển vào nhóm…"), icon: 'i-folder', action: () => moveToGroup([d.id]) }] : []),
     '-',
     { label: t("Xóa bản vẽ"), icon: 'i-trash', danger: true, action: async () => {
       const n = S.markers.filter(m => m.drawingId === d.id).length;
@@ -825,6 +875,89 @@ async function renameDrawing(d) {
   d.name = n; d.updated = Date.now(); await DB.put('drawings', d);
   if (S.drawing?.id === d.id) $('#vTitle').textContent = n;
   renderProject();
+}
+/* ======================= v2.15: NHÓM BẢN VẼ ======================= */
+/** chuyển bản vẽ vào nhóm: dự án cá nhân, Quản lý, Biên tập (ai sửa được bản vẽ) – khi dự án đã có nhóm hoặc được tạo nhóm */
+const canMoveGrp = pid => Cloud.canManageDwg(pid) && (groupsOf(S.project).length > 0 || canEditGroups(pid));
+/** hộp chọn nhóm. Trả về id nhóm, '' (chưa phân nhóm) hoặc null (hủy). Ai sửa được nhóm thì gõ tên để tạo nhóm mới ngay tại đây. */
+async function pickGroup({ title, cur = '', ok }) {
+  const P = S.project, can = canEditGroups(P.id);
+  let sel = groupsOf(P).some(g => g.id === cur) ? cur : '';
+  const cnt = id => S.drawings.filter(d => grpOf(d) === id).length;
+  const opts = () => [...groupsOf(P).map(g => [g.id, g.name]), ['', t("Chưa phân nhóm")]];
+  const render = box => {
+    box.innerHTML = `<div class="dg-opts">${opts().map(([id, nm]) => `<button class="dg-opt ${sel === id ? 'on' : ''} ${id ? '' : 'none'}" data-g="${esc(id)}"><i></i><span>${esc(nm)}</span><small>${esc(t("{0} bản vẽ", [cnt(id)]))}</small></button>`).join('')}</div>` +
+      (can ? `<div class="dg-new ${sel === '+' ? 'on' : ''}"><i></i><input type="text" id="dgNew" placeholder="${esc(t("+ Tạo nhóm mới (VD: Tầng 1, Block A)"))}" maxlength="60"></div>` : '');
+    box.querySelectorAll('.dg-opt').forEach(b => b.onclick = () => { sel = b.dataset.g; box.querySelectorAll('.dg-opt').forEach(x => x.classList.toggle('on', x === b)); $('.dg-new', box)?.classList.remove('on'); });
+    const inp = $('#dgNew', box);
+    if (inp) {
+      const pickNew = () => { if (!inp.value.trim()) return; sel = '+'; box.querySelectorAll('.dg-opt').forEach(x => x.classList.remove('on')); $('.dg-new', box).classList.add('on'); };
+      inp.oninput = pickNew; inp.onfocus = pickNew;
+    }
+  };
+  const res = await modal({ title, cls: 'dg-dlg', html: '', onOpen: b => render(b),
+    buttons: [{ label: t("Hủy"), value: null }, { label: ok || t("Chọn"), cls: 'primary', value: () => sel === '+' ? { name: $('#dgNew').value.trim() } : sel }] });
+  if (res === null || res === undefined) return null;
+  if (typeof res === 'object') {
+    if (!res.name) return '';
+    const same = groupsOf(S.project).find(g => normName(g.name) === normName(res.name));
+    if (same) return same.id;
+    const g = { id: uid(), name: res.name.replace(/\s+/g, ' ') };
+    await setProjectField(P.id, { groups: [...groupsOf(S.project), g], updated: Date.now() });
+    return g.id;
+  }
+  return res;
+}
+async function moveToGroup(ids) {
+  const P = S.project; if (!P || !ids?.length || !canMoveGrp(P.id)) return;
+  const ds = S.drawings.filter(d => ids.includes(d.id)), gs0 = [...new Set(ds.map(grpOf))];
+  const r = await pickGroup({ title: ds.length > 1 ? t("Chuyển {0} bản vẽ vào nhóm", [ds.length]) : t("Chuyển “{0}” vào nhóm", [ds[0].name]), cur: gs0.length === 1 ? gs0[0] : '', ok: t("Chuyển") });
+  if (r === null) return;
+  let n = 0;
+  for (const d of ds) { if (grpOf(d) === r && (d.grp || '') === r) continue; d.grp = r; d.updated = Date.now(); await DB.put('drawings', d); n++; }
+  if (S.sel) closeLayer('select');
+  touchProject(); renderProject(); if (mgOpen()) renderMgr();
+  toast(r ? t("Đã chuyển {0} bản vẽ vào nhóm “{1}”", [n, grpName(r)]) : t("Đã chuyển {0} bản vẽ về Chưa phân nhóm", [n]));
+}
+/** khai báo nhóm: thêm, đổi tên, đổi thứ tự, xóa (bản vẽ của nhóm bị xóa về "Chưa phân nhóm") */
+async function groupsDialog() {
+  const P = S.project; if (!P) return;
+  const can = canEditGroups(P.id);
+  const list = JSON.parse(JSON.stringify(groupsOf(P)));
+  if (!can && !list.length) { toast(t("Dự án chưa có nhóm bản vẽ nào – nhờ Quản lý dự án tạo nhóm")); return; }
+  const cnt = id => S.drawings.filter(d => grpOf(d) === id).length;
+  const render = box => {
+    box.innerHTML = `<p class="hint-txt">${esc(can ? t("Gom bản vẽ theo tầng, khu vực hoặc bộ môn. Mỗi bản vẽ thuộc một nhóm; xóa nhóm thì bản vẽ chuyển về “Chưa phân nhóm”, không mất dữ liệu.") : t("Chỉ Quản lý dự án được sửa danh sách này."))}</p>` +
+      list.map((g, i) => `<div class="tm-card dg-card" data-i="${i}">
+        ${can ? `<input type="text" class="dg-name" value="${esc(g.name)}" placeholder="${esc(t("Tên nhóm"))}" maxlength="60">` : `<span class="ro-name">${esc(g.name)}</span>`}
+        <span class="wk-use">${esc(t("{0} bản vẽ", [cnt(g.id)]))}</span>
+        ${can ? `<button class="wk-ib" data-act="up" ${i ? '' : 'disabled'} aria-label="${esc(t("Lên"))}">↑</button><button class="wk-ib" data-act="down" ${i < list.length - 1 ? '' : 'disabled'} aria-label="${esc(t("Xuống"))}">↓</button><button class="wk-ib del" data-act="del" aria-label="${esc(t("Xóa nhóm"))}">✕</button>` : ''}
+      </div>`).join('') + (can ? `<button class="wk-add" data-act="add">${esc(t("+ Thêm nhóm"))}</button>` : '');
+    box.querySelectorAll('.dg-name').forEach(i => i.oninput = () => { list[+i.closest('.dg-card').dataset.i].name = i.value; });
+    box.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+      const i = +(b.closest('.dg-card')?.dataset.i ?? -1); let focus = null;
+      switch (b.dataset.act) {
+        case 'add': list.push({ id: uid(), name: '' }); focus = `.dg-card[data-i="${list.length - 1}"] .dg-name`; break;
+        case 'up': [list[i - 1], list[i]] = [list[i], list[i - 1]]; break;
+        case 'down': [list[i + 1], list[i]] = [list[i], list[i + 1]]; break;
+        case 'del': list.splice(i, 1); break;
+      }
+      render(box); if (focus) $(focus, box)?.focus();
+    });
+  };
+  const res = await modal({ title: t("Nhóm bản vẽ"), cls: 'wk-dlg', html: '', onOpen: b => render(b),
+    buttons: can ? [{ label: t("Hủy"), value: null }, { label: t("Lưu"), cls: 'primary', value: 'save' }] : [{ label: t("Đóng"), value: null }] });
+  if (res !== 'save' || !can) return;
+  const clean = [];
+  list.forEach((g, i) => {
+    const name = (g.name || '').trim().replace(/\s+/g, ' ');
+    if (!name && !cnt(g.id)) return;
+    clean.push({ id: g.id, name: name || t("Nhóm {0}", [i + 1]) });
+  });
+  const gone = groupsOf(P).filter(g => !clean.some(x => x.id === g.id)).reduce((a, g) => a + cnt(g.id), 0);
+  await setProjectField(P.id, { groups: clean, updated: Date.now() });
+  toast(gone ? t("Đã lưu {0} nhóm – {1} bản vẽ về Chưa phân nhóm", [clean.length, gone]) : t("Đã lưu {0} nhóm", [clean.length]));
+  renderProject(); if (mgOpen()) renderMgr();
 }
 /* ======================= v2.8: CÔNG TÁC THI CÔNG (danh sách bước – chỉ Quản lý sửa) ======================= */
 async function worksDialog() {
@@ -1107,6 +1240,16 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
       if (same) r = same.id; else if (x && canWorks) { dstTeams.push({ ...x }); teamsAdded = true; r = id; } }
     teamMap.set(id, r); return r;
   };
+  // v2.15: nhóm bản vẽ – nhân bản giữ nhóm; sang dự án khác: nhóm cùng tên, chưa có thì thêm (nếu có quyền sửa nhóm ở đó)
+  const srcGroups = groupsOf(await DB.get('projects', srcPid)), dstGroups = [...groupsOf(await DB.get('projects', dstPid))];
+  const canGrp = canEditGroups(dstPid); let groupsAdded = false;
+  const mapGrp = id => {
+    const g = id && srcGroups.find(x => x.id === id); if (!g) return '';
+    if (dstGroups.some(x => x.id === id)) return id;
+    const same = dstGroups.find(x => normName(x.name) === normName(g.name)); if (same) return same.id;
+    if (!canGrp) return '';
+    dstGroups.push({ id: g.id, name: g.name }); groupsAdded = true; return g.id;
+  };
   const uniq = n => { if (!names.has(n)) { names.add(n); return n; } let i = 2; while (names.has(`${n} (${i})`)) i++; names.add(`${n} (${i})`); return `${n} (${i})`; };
   const out = { dws: 0, ms: 0, phs: 0, miss: 0 };
   let now = Date.now();
@@ -1114,7 +1257,7 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
     busy(t("Đang sao chép bản vẽ {0}/{1}…", [i + 1, srcD.length]));
     let thumb = d.thumb;
     if (!thumb) { const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await pdfs.get(d.id).arrayBuffer()) }).promise; thumb = await renderPdfThumb(doc); doc.destroy(); }
-    const nd = { id: uid(), projectId: dstPid, name: uniq(dup ? d.name + t(" (bản sao)") : d.name), pages: d.pages, thumb, lastPage: 1, created: now++, updated: now };
+    const nd = { id: uid(), projectId: dstPid, name: uniq(dup ? d.name + t(" (bản sao)") : d.name), pages: d.pages, thumb, lastPage: 1, created: now++, updated: now, grp: mapGrp(d.grp) };
     await DB.put('pdfs', { id: nd.id, blob: pdfs.get(d.id) });
     await DB.put('drawings', nd); out.dws++;
     for (const m of sortMarks(srcM.filter(x => x.drawingId === d.id))) {
@@ -1141,13 +1284,13 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
       await DB.put('markers', nm); out.ms++;
     }
   }
-  await setProjectField(dstPid, { updated: Date.now(), ...(worksAdded ? { works: dstWorks } : {}), ...(teamsAdded ? { teams: dstTeams } : {}) });
+  await setProjectField(dstPid, { updated: Date.now(), ...(worksAdded ? { works: dstWorks } : {}), ...(teamsAdded ? { teams: dstTeams } : {}), ...(groupsAdded ? { groups: dstGroups } : {}) });
   requestPersist();
   return out;
 }
 $('#pjBack').onclick = () => closeLayer('project');
 $('#pjAddDwg').onclick = () => $('#inPdf').click();
-$('#pjReport').onclick = () => openReport(S.filter.dwgs?.length ? S.filter.dwgs : null);
+$('#pjReport').onclick = () => { const ids = projDwgIds(); if (ids && !ids.length) { toast(t("Không có bản vẽ nào theo bộ lọc")); return; } openReport(ids); };
 $('#pjMenu').onclick = () => { const pid = S.project.id, team = Cloud.isCloud(pid); menu([
   ...(Cloud.enabled ? [team ? { label: t("Thành viên & phân quyền"), icon: 'i-users', action: membersDialog } : { label: t("Làm việc nhóm (chia sẻ dự án)…"), icon: 'i-users', action: shareDialog }] : []),
   ...(team && Cloud.canCreate(pid) ? [{ label: t("Phiên bản & khôi phục"), icon: 'i-history', action: versionsDialog }] : []),
@@ -1174,7 +1317,13 @@ async function renderPdfThumb(doc) {
 }
 async function addDrawings(files) {
   if (!S.project) return;
-  let last = null;
+  let last = null, grp = '';
+  // v2.15: dự án đã có nhóm → hỏi nhóm cho các bản vẽ sắp thêm (mặc định nhóm lần trước)
+  if (groupsOf(S.project).length) {
+    const r = await pickGroup({ title: files.length > 1 ? t("Thêm {0} bản vẽ vào nhóm", [files.length]) : t("Thêm bản vẽ vào nhóm"), cur: S.lastGrp?.[S.project.id] ?? '', ok: t("Thêm bản vẽ") });
+    if (r === null) return;
+    grp = r; S.lastGrp = { ...(S.lastGrp || {}), [S.project.id]: r };
+  }
   for (const [i, file] of files.entries()) {
     busy(t("Đang thêm bản vẽ {0}/{1}…", [i + 1, files.length]));
     try {
@@ -1183,7 +1332,7 @@ async function addDrawings(files) {
       const thumb = await renderPdfThumb(doc);
       const id = uid(), now = Date.now() + i;
       await DB.put('pdfs', { id, blob: new Blob([buf], { type: 'application/pdf' }) });
-      const d = { id, projectId: S.project.id, name: file.name.replace(/\.pdf$/i, ''), pages: doc.numPages, thumb, lastPage: 1, created: now, updated: now };
+      const d = { id, projectId: S.project.id, name: file.name.replace(/\.pdf$/i, ''), pages: doc.numPages, thumb, lastPage: 1, created: now, updated: now, grp };
       await DB.put('drawings', d); S.drawings.push(d); last = d;
       doc.destroy();
     } catch (err) {
@@ -1556,7 +1705,7 @@ function markGeom(m, toDisp) {
 }
 /* v2.12: bộ lọc thêm sts (bước trạng thái cụ thể), owners (nhiều người; '' = chưa giao), due ('over' quá hạn | 'soon' đến hạn trong 7 ngày | 'none' chưa đặt hạn),
    rep ('none' chưa xuất | 'any' đã xuất | 'r:<id báo cáo>'), photo ('yes' | 'no'). Thay cho owner (một người) và over (quá hạn) của bản cũ. */
-const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], work: '', step: '', teams: [], tmode: 'main', toth: '' });
+const emptyFilter = () => ({ cats: [], st: 'all', sts: [], owners: [], by: '', due: '', rep: '', photo: '', dmode: 'all', dby: 'c', dfrom: '', dto: '', dwgs: [], grps: [], work: '', step: '', teams: [], tmode: 'main', toth: '' });
 const stKey = m => ST[m.status] ? m.status : flowOf(m.cat)[0];
 const isDueSoon = m => { if (!m.due || isClosed(m)) return false; const td = todayISO(); return m.due >= td && m.due <= isoDay(Date.now() + 7 * DAY); };
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -1603,8 +1752,11 @@ const passFilter = m => {
   return true;
 };
 /** proj = true: màn hình dự án (thống kê, danh sách toàn dự án) – thêm điều kiện "bản vẽ". Trong một bản vẽ thì bỏ qua điều kiện này. */
-const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.sts?.length || f.owners?.length || f.by || f.due || f.rep || f.photo || dateRange(f) || f.work || f.teams?.length || f.toth || (proj && f.dwgs?.length)); };
-const passProj = m => (!S.filter.dwgs?.length || S.filter.dwgs.includes(m.drawingId)) && passFilter(m);
+const filterActive = (proj = false) => { const f = S.filter; return !!(f.cats.length || f.st !== 'all' || f.sts?.length || f.owners?.length || f.by || f.due || f.rep || f.photo || dateRange(f) || f.work || f.teams?.length || f.toth || (proj && (f.dwgs?.length || f.grps?.length))); };
+const passGrp = did => !S.filter.grps?.length || S.filter.grps.includes(grpOf(S.drawings.find(d => d.id === did))); // v2.15
+const passProj = m => (!S.filter.dwgs?.length || S.filter.dwgs.includes(m.drawingId)) && passGrp(m.drawingId) && passFilter(m);
+/** bản vẽ theo bộ lọc của dự án (bản vẽ + nhóm) – null = không lọc */
+const projDwgIds = () => (S.filter.dwgs?.length || S.filter.grps?.length) ? S.drawings.filter(d => (!S.filter.dwgs?.length || S.filter.dwgs.includes(d.id)) && passGrp(d.id)).map(d => d.id) : null;
 function svgEl(tag, attrs) { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; }
 /** v2.13: chế độ tô màu trên bản vẽ – 'st' theo trạng thái (mặc định) | 'team' theo đội (chỉ khi dự án có đội) */
 const teamMode = () => S.colorBy === 'team' && teamsOf(S.project).length > 0;
@@ -2533,6 +2685,7 @@ function fltReports() {
 }
 function filterSummary(proj = false) {
   const f = S.filter, parts = [];
+  if (proj && f.grps?.length) parts.push(f.grps.map(g => g ? grpName(g) : t("Chưa phân nhóm")).join(', ')); // v2.15
   if (proj && f.dwgs?.length) parts.push(f.dwgs.length === 1 ? dwgName(f.dwgs[0]) : t("{0} bản vẽ", [f.dwgs.length]));
   if (f.cats.length) parts.push(f.cats.map(c => t(CATS[c].name)).join(', '));
   if (f.st === 'open') parts.push(t("chưa xong")); if (f.st === 'closed') parts.push(t("đã xong"));
@@ -2573,8 +2726,10 @@ function afterFilter() {
 }
 async function openFilter(proj = false) {
   proj = proj === true;
-  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])], teams: [...(S.filter.teams || [])] };
+  const f = { ...emptyFilter(), ...S.filter, cats: [...S.filter.cats], dwgs: [...(S.filter.dwgs || [])], grps: [...(S.filter.grps || [])], sts: [...(S.filter.sts || [])], owners: [...(S.filter.owners || [])], teams: [...(S.filter.teams || [])] };
   const dwgGrp = proj && S.drawings.length > 1 ? `<div class="grp"><span>${esc(t("Bản vẽ"))}</span><div class="chips dwg-chips" id="fDwgs">${S.drawings.map(d => `<button class="chip lt ${f.dwgs.includes(d.id) ? 'on' : ''}" data-w="${d.id}"><span>${esc(d.name)}</span></button>`).join('')}</div></div>` : '';
+  // v2.15: lọc theo nhóm bản vẽ (chọn nhiều; '' = chưa phân nhóm)
+  const gsF = groupsOf(S.project), grpF = proj && gsF.length ? `<div class="grp"><span>${esc(t("Nhóm bản vẽ (chọn nhiều)"))}</span><div class="chips multi" id="fGrps">${[...gsF.map(g => [g.id, g.name]), ...(S.drawings.some(d => !grpOf(d)) ? [['', t("Chưa phân nhóm")]] : [])].map(([k, l]) => `<button class="chip lt ${f.grps.includes(k) ? 'on' : ''}" data-k="${esc(k)}">${esc(l)}</button>`).join('')}</div></div>` : '';
   const DM = [['all', t("Tất cả")], ['today', t("Hôm nay")], ['yest', t("Hôm qua")], ['7', t("7 ngày qua")], ['30', t("30 ngày qua")], ['range', t("Chọn ngày…")]];
   // v2.14: chọn mốc thời gian – ngày tạo hay lần cập nhật gần nhất
   const DBY = [['c', t("Ngày tạo")], ['u', t("Lần cập nhật gần nhất")]];
@@ -2598,7 +2753,7 @@ async function openFilter(proj = false) {
   const teamGrp = tms.length ? chipGrp(t("Đội thi công – Hiện trạng (chọn nhiều)"), 'fTeams', [...tms.map(x => [x.id, x.name, x.color]), ['', t("Chưa giao đội"), '#cbd5e1']], k => f.teams.includes(k), true) +
     chipGrp(t("Tính đội theo"), 'fTmode', [['main', t("Đội phụ trách")], ['any', t("Có tham gia làm bước")]], k => f.tmode === k) +
     chipGrp(t("Đội khác làm"), 'fToth', [...ALL, ['1', t("Có bước do đội khác làm"), OTHER_COL]], k => f.toth === k) : '';
-  const html = dwgGrp + workGrp + teamGrp +
+  const html = grpF + dwgGrp + workGrp + teamGrp +
     `<div class="grp"><span>${esc(t("Loại ghi nhận"))}</span><div class="chips" id="fCats">${CAT_KEYS.map(c => `<button class="chip lt ${f.cats.includes(c) ? 'on' : ''}" data-c="${c}">${catIcon(c, '#64748b', '')}${esc(t(CATS[c].name))}</button>`).join('')}</div></div>` +
     `<div class="grp"><span>${esc(t("Trạng thái"))}</span><div class="chips" id="fSt">${[['all', t("Tất cả")], ['open', t("Chưa xong")], ['closed', t("Đã xong / đóng")]].map(([k, l]) => `<button class="chip lt ${f.st === k ? 'on' : ''}" data-s="${k}">${esc(l)}</button>`).join('')}</div></div>` +
     (stKeys.length ? chipGrp(t("Bước trạng thái (chọn nhiều)"), 'fSts', stKeys.map(k => [k, t(ST[k].label), ST[k].color]), k => f.sts.includes(k), true) : '') +
@@ -2623,7 +2778,7 @@ async function openFilter(proj = false) {
       b.querySelectorAll('#fCats button').forEach(x => x.onclick = () => { const c = x.dataset.c; f.cats = f.cats.includes(c) ? f.cats.filter(y => y !== c) : [...f.cats, c]; x.classList.toggle('on'); });
       b.querySelectorAll('#fSt button').forEach(x => x.onclick = () => { f.st = x.dataset.s; b.querySelectorAll('#fSt button').forEach(y => y.classList.toggle('on', y === x)); });
       // v2.12: nhóm chọn nhiều (sts, owners) và chọn một (due, photo)
-      [['#fSts', 'sts'], ['#fOwners', 'owners'], ['#fTeams', 'teams']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
+      [['#fSts', 'sts'], ['#fOwners', 'owners'], ['#fTeams', 'teams'], ['#fGrps', 'grps']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { const v = x.dataset.k; f[key] = f[key].includes(v) ? f[key].filter(y => y !== v) : [...f[key], v]; x.classList.toggle('on'); }));
       [['#fDue', 'due'], ['#fPhoto', 'photo'], ['#fTmode', 'tmode'], ['#fToth', 'toth'], ['#fDby', 'dby']].forEach(([sel, key]) => b.querySelectorAll(sel + ' button').forEach(x => x.onclick = () => { f[key] = x.dataset.k; b.querySelectorAll(sel + ' button').forEach(y => y.classList.toggle('on', y === x)); }));
       b.querySelectorAll('#fDate button').forEach(x => x.onclick = () => {
         f.dmode = x.dataset.d; b.querySelectorAll('#fDate button').forEach(y => y.classList.toggle('on', y === x));
@@ -2759,6 +2914,7 @@ function mgFiltered() {
   return { sk, ms: S.markers.filter(passProj).filter(m => !q || (markCode(m) + ' ' + m.title + ' ' + m.note + ' ' + (m.owner || '') + ' ' + Object.values(m.extra || {}).join(' ')).toLowerCase().includes(q)).sort(sorter) };
 }
 function renderMgr() {
+  sortDrawings(); // v2.15: nhóm theo thứ tự nhóm bản vẽ
   if (!mgOpen() || !S.project) return;
   if ($('#mgList').contains(document.activeElement) && document.activeElement.matches('input[type=text],input[type=date],select,textarea')) { MG.dirty = true; return; } // đang gõ trên một dòng: vẽ lại sau (v2.12: ô sắp xếp / nhóm ở thanh công cụ không chặn)
   MG.dirty = false;
@@ -2805,7 +2961,7 @@ function mgGroupHead(id, list, on) {
   el.className = 'mg-grp' + (on ? ' open' : ''); el.dataset.g = id;
   el.innerHTML = `<label class="mg-gck"><input type="checkbox" data-gsel ${nSel && nSel === list.length ? 'checked' : ''} aria-label="${esc(t("Chọn cả bản vẽ"))}"></label>
     <button class="mg-gt" data-gtog aria-expanded="${on}"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    <b>${esc(dwgName(id) || t("(bản vẽ chưa tải về)"))}</b>
+    ${dwgGrpName(id) ? `<i class="mg-gg">${esc(dwgGrpName(id))}</i>` : ''}<b>${esc(dwgName(id) || t("(bản vẽ chưa tải về)"))}</b>
     <span class="mg-gn">${esc(t("{0} điểm", [list.length]))}${open ? ' · ' + esc(t("{0} chưa xong", [open])) : ''}${over ? ` · <em>${esc(t("{0} quá hạn", [over]))}</em>` : ''}</span></button>`;
   const ck = el.querySelector('[data-gsel]'); ck.indeterminate = nSel > 0 && nSel < list.length;
   return el;
@@ -3301,9 +3457,28 @@ function openReport(dwgIds, opts = {}) {
     const c = b.dataset.c; RP.cats = RP.cats.includes(c) ? RP.cats.filter(x => x !== c) : [...RP.cats, c];
     b.classList.toggle('on', RP.cats.includes(c)); if (!RP.titleTouched) $('#rpTitle').value = rpAutoTitle(); updateRpCount();
   });
-  $('#rpDwgs').innerHTML = S.drawings.map(d => { const n = S.markers.filter(m => m.drawingId === d.id).length;
-    return t("<label><input type=\"checkbox\" value=\"{0}\" {1} {2}><span>{3}</span><small>{4} điểm</small></label>", [d.id, RP.dwgs.includes(d.id) ? 'checked' : '', n ? '' : 'disabled', esc(d.name), n]); }).join('');
-  $('#rpDwgs').querySelectorAll('input').forEach(i => i.onchange = () => { RP.dwgs = [...$('#rpDwgs').querySelectorAll('input:checked')].map(x => x.value); updateRpCount(); });
+  sortDrawings();
+  const dwgRow = d => { const n = S.markers.filter(m => m.drawingId === d.id).length;
+    return t("<label><input type=\"checkbox\" value=\"{0}\" {1} {2}><span>{3}</span><small>{4} điểm</small></label>", [d.id, RP.dwgs.includes(d.id) ? 'checked' : '', n ? '' : 'disabled', esc(d.name), n]); };
+  // v2.15: có nhóm → tiêu đề nhóm có ô chọn cả nhóm
+  const rgs = groupsOf(p);
+  $('#rpDwgs').innerHTML = !rgs.length ? S.drawings.map(dwgRow).join('') : [...rgs, { id: '', name: t("Chưa phân nhóm") }].map(g => {
+    const ds = S.drawings.filter(d => grpOf(d) === g.id); if (!ds.length) return '';
+    return `<label class="rp-grp" data-g="${esc(g.id)}"><input type="checkbox" class="rp-gck"><span>${esc(g.name)}</span><small>${esc(t("Chọn cả nhóm"))}</small></label>` + ds.map(dwgRow).join('');
+  }).join('');
+  const rpSyncGrp = () => $('#rpDwgs').querySelectorAll('.rp-grp').forEach(h => {
+    const ins = [...$('#rpDwgs').querySelectorAll('input[value]:not(:disabled)')].filter(i => grpOf(S.drawings.find(d => d.id === i.value)) === h.dataset.g);
+    const on = ins.filter(i => i.checked).length, ck = h.querySelector('input');
+    ck.disabled = !ins.length; ck.checked = !!ins.length && on === ins.length; ck.indeterminate = on > 0 && on < ins.length;
+  });
+  const rpReadDwgs = () => { RP.dwgs = [...$('#rpDwgs').querySelectorAll('input[value]:checked')].map(x => x.value); rpSyncGrp(); updateRpCount(); };
+  $('#rpDwgs').querySelectorAll('input[value]').forEach(i => i.onchange = rpReadDwgs);
+  $('#rpDwgs').querySelectorAll('.rp-gck').forEach(ck => ck.onchange = () => {
+    const g = ck.closest('.rp-grp').dataset.g;
+    $('#rpDwgs').querySelectorAll('input[value]:not(:disabled)').forEach(i => { if (grpOf(S.drawings.find(d => d.id === i.value)) === g) i.checked = ck.checked; });
+    rpReadDwgs();
+  });
+  rpSyncGrp();
   $('#rpSt').value = S.filter.st !== 'all' ? S.filter.st : (rp.st || 'all');
   $('#rpNo').value = RP.autoNo; $('#rpDate').value = todayISO();
   $('#rpTo').value = p.to || ''; $('#rpSummary').value = rp.summary || '';
@@ -4189,10 +4364,10 @@ async function exportXlsx() {
     const stStyle = m => 9 + stColors.indexOf(stOf(m).color), YEL = 9 + stColors.length;
     const hasT = teamsOf(P).length > 0, tnm = id => id ? teamName(id) : ''; // v2.13: đội thi công
     const extraCols = [['proposal', "Đề xuất xử lý"], ['reply', "Phản hồi của các bên"], ['basis', "Căn cứ"], ['fix', "Yêu cầu / biện pháp khắc phục"]];
-    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), ...(hasT ? [t("Đội phụ trách"), t("Đội khác tham gia")] : []), t("Báo cáo đã xuất"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
+    const head = [t("Mã"), t("Loại"), t("Kiểu"), t("Nhóm bản vẽ"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Ghi chú"), ...extraCols.map(e => t(e[1])), t("Phụ trách"), t("Hạn xử lý"), t("Trạng thái"), t("Tiến độ thi công"), ...(hasT ? [t("Đội phụ trách"), t("Đội khác tham gia")] : []), t("Báo cáo đã xuất"), t("Quá hạn"), t("Số ảnh"), t("Ngày tạo"), t("Cập nhật"), t("Người tạo")];
     const rows = [head.map(h => ({ v: h, s: 1 }))];
     sortMarks(S.markers).forEach(m => rows.push([
-      { v: markCode(m), s: 3 }, { v: t(CATS[m.cat].name), s: 2 }, { v: t(KINDS[m.kind]), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 },
+      { v: markCode(m), s: 3 }, { v: t(CATS[m.cat].name), s: 2 }, { v: t(KINDS[m.kind]), s: 2 }, { v: dwgGrpName(m.drawingId), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 },
       { v: m.title, s: 2 }, { v: m.note, s: 2 },
       ...extraCols.map(([k]) => ({ v: CATS[m.cat].fields.some(f => f[0] === k) ? m.extra?.[k] || '' : '', s: 2 })),
       { v: m.owner || '', s: 2 }, { v: m.due ? xSerialISO(m.due) : '', s: 4 }, { v: t(stOf(m).label), s: stStyle(m) },
@@ -4202,7 +4377,7 @@ async function exportXlsx() {
       { v: [...repsOf(m)].sort((a, b) => (a.at || 0) - (b.at || 0)).map(rpRefLabel).join('\n'), s: 2 }, // v2.11
       { v: isOverdue(m) ? t("Quá hạn") : '', s: 6 }, { v: m.photoIds.length, s: 5 },
       { v: m.created ? xSerialMs(m.created) : '', s: 4 }, { v: m.updated ? xSerialMs(m.updated) : '', s: 4 }, { v: m.byName || m.by || '', s: 2 }]));
-    const widths = [9, 14, 10, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, ...(hasT ? [16, 26] : []), 24, 10, 8, 12, 12, 20];
+    const widths = [9, 14, 10, 16, 22, 7, 32, 44, 28, 28, 24, 28, 18, 12, 15, 22, ...(hasT ? [16, 26] : []), 24, 10, 8, 12, 12, 20];
     const list = { name: t("Danh sách"), xml: xlsxSheet(rows, { widths }), filterRef: `$A$1:$${xCol(head.length - 1)}$${rows.length}` };
     // summary sheet
     const info = [[{ v: t("Danh sách điểm ghi nhận hiện trường"), s: 7 }], [],
@@ -4216,12 +4391,12 @@ async function exportXlsx() {
     const used = new Set(['Danh sách', 'Tổng hợp', t("Danh sách"), t("Tổng hợp")].map(x => x.toLowerCase())), wsheets = [];
     for (const w of worksOf(P)) {
       const ms = sortMarks(S.markers.filter(m => m.cat === WORK_CAT && m.work === w.id)); if (!ms.length) continue;
-      const wh = [t("Mã"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Phụ trách"), ...(hasT ? [t("Đội phụ trách")] : []), t("Trạng thái"), t("Tiến độ"), ...w.steps.map(st => st.name),
+      const wh = [t("Mã"), t("Nhóm bản vẽ"), t("Bản vẽ"), t("Trang"), t("Tiêu đề"), t("Phụ trách"), ...(hasT ? [t("Đội phụ trách")] : []), t("Trạng thái"), t("Tiến độ"), ...w.steps.map(st => st.name),
         ...(hasT ? w.steps.map(st => t("Đội – {0}", [st.name])) : []), t("Ghi chú")];
       const wr = [wh.map(h => ({ v: h, s: 1 }))];
       // ô vàng: bước do đội khác (≠ đội phụ trách) làm
       const oth = (m, st) => { const x = stepTeam(m, st.id), mt = markTeam(m); return !!(x && mt && x !== mt); };
-      ms.forEach(m => wr.push([{ v: markCode(m), s: 3 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 }, { v: m.title, s: 2 }, { v: m.owner || '', s: 2 },
+      ms.forEach(m => wr.push([{ v: markCode(m), s: 3 }, { v: dwgGrpName(m.drawingId), s: 2 }, { v: dwgName(m.drawingId), s: 2 }, { v: m.page, s: 5 }, { v: m.title, s: 2 }, { v: m.owner || '', s: 2 },
         ...(hasT ? [{ v: tnm(markTeam(m)), s: 2 }] : []),
         { v: t(stOf(m).label), s: stStyle(m) }, { v: progTxt(m), s: 5 },
         ...w.steps.map(st => { const d = m.steps?.[st.id]; return { v: d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') : '', s: oth(m, st) ? YEL : 2 }; }),
@@ -4229,7 +4404,7 @@ async function exportXlsx() {
       let nm = (w.name || 'Công tác').replace(/[\[\]:*?\/\\']/g, ' ').trim().slice(0, 28) || 'Sheet';
       let k = 2, base = nm; while (used.has(nm.toLowerCase())) nm = `${base.slice(0, 25)} (${k++})`;
       used.add(nm.toLowerCase());
-      wsheets.push({ name: nm, xml: xlsxSheet(wr, { widths: [9, 22, 7, 30, 18, ...(hasT ? [16] : []), 14, 9, ...w.steps.map(() => 22), ...(hasT ? w.steps.map(() => 16) : []), 36] }), filterRef: `$A$1:$${xCol(wh.length - 1)}$${wr.length}` });
+      wsheets.push({ name: nm, xml: xlsxSheet(wr, { widths: [9, 16, 22, 7, 30, 18, ...(hasT ? [16] : []), 14, 9, ...w.steps.map(() => 22), ...(hasT ? w.steps.map(() => 16) : []), 36] }), filterRef: `$A$1:$${xCol(wh.length - 1)}$${wr.length}` });
     }
     // v2.13: sheet "Theo đội" – mỗi đội: số điểm phụ trách / đã xong / có tham gia; rồi Đội × Công tác × Bước = số bước đã làm
     if (hasT) {
@@ -4441,7 +4616,7 @@ function onRemote(pid, store, recs, dels) {
       }
     } else if (store === 'drawings') {
       for (const r of recs) { const ex = S.drawings.find(d => d.id === r.id); if (ex) Object.assign(ex, r); else S.drawings.push(r); }
-      S.drawings.sort((a, b) => a.created - b.created);
+      sortDrawings();
       if (dels.length) {
         S.drawings = S.drawings.filter(d => !dels.includes(d.id)); S.markers = S.markers.filter(m => !dels.includes(m.drawingId));
         if (S.drawing && dels.includes(S.drawing.id)) { closeLayer('viewer'); toast(t("Bản vẽ đã bị người khác xóa")); }
@@ -4489,7 +4664,7 @@ async function onGone(pid, why) {
 async function reloadProject() {
   const pid = S.project.id;
   S.project = await DB.get('projects', pid);
-  S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created);
+  S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created); sortDrawings();
   S.markers = await DB.byIdx('markers', 'projectId', pid);
   S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
 }

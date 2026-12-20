@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.14.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.15.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,19 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.15.0 – Nhóm bản vẽ
+- Màn hình dự án, cạnh chữ **Bản vẽ** có nút **Nhóm**: thêm nhóm (VD *Tầng 1*, *Block A*, *Cửa nhôm kính*), đổi tên, đổi thứ tự bằng nút ↑ ↓, xóa nhóm. Xóa nhóm **không xóa bản vẽ**: bản vẽ của nhóm đó về mục *Chưa phân nhóm*.
+- Mỗi bản vẽ thuộc **một** nhóm. Danh sách bản vẽ gom theo nhóm, mỗi nhóm có dòng tiêu đề (số bản vẽ, số điểm, số điểm chưa xong); chạm tiêu đề để **thu gọn / mở** – máy nhớ nhóm nào đang thu gọn. Bản vẽ chưa có nhóm nằm ở mục *Chưa phân nhóm* cuối danh sách.
+- **Thêm bản vẽ PDF** khi dự án đã có nhóm: app hỏi đưa bản vẽ vào nhóm nào (mặc định nhóm lần trước). Có thể gõ tên để **tạo nhóm mới** ngay trong hộp này.
+- **Chuyển nhóm**: menu ⋮ của bản vẽ → *Chuyển vào nhóm…*, hoặc bấm **Chọn** → chọn nhiều bản vẽ (chạm vòng tròn ở tiêu đề nhóm để chọn cả nhóm) → nút **Nhóm…**.
+- **Bộ lọc** của khu thống kê có thêm mục *Nhóm bản vẽ* (chọn nhiều); thống kê, danh sách, Bảng quản lý và *Lập báo cáo* đi theo bộ lọc.
+- **Lập báo cáo PDF**: danh sách bản vẽ chia theo nhóm, tick ô ở tiêu đề nhóm để chọn cả nhóm.
+- **Bảng quản lý**: tiêu đề mỗi bản vẽ có thẻ tên nhóm, các bản vẽ xếp theo thứ tự nhóm.
+- **Excel**: thêm cột *Nhóm bản vẽ* ở sheet Danh sách và các sheet công tác thi công.
+- Nhân bản bản vẽ giữ nguyên nhóm; sao chép sang dự án khác thì vào nhóm cùng tên ở dự án đích (chưa có thì tạo thêm nếu anh/chị có quyền sửa nhóm ở đó).
+- **Dự án nhóm**: chỉ **Quản lý dự án** tạo, đổi tên, xóa, đổi thứ tự nhóm. Quản lý và **Biên tập** chuyển được bản vẽ giữa các nhóm đã có. Đóng góp và Chỉ xem thấy danh sách theo nhóm nhưng không sửa.
+- **Lưu ý cập nhật**: mọi thành viên dự án nhóm nên mở lại app để nhận bản 2.15.0. Máy còn bản cũ sẽ thấy danh sách không chia nhóm, và nếu máy đó **đổi tên** một bản vẽ thì bản vẽ đó rơi về *Chưa phân nhóm*. Luật bảo mật Firebase (firestore.rules, storage.rules) **không đổi**.
 
 ## Có gì mới trong bản 2.14.0 – Lọc theo thời gian cập nhật
 - Bộ lọc > nhóm **Thời gian** có thêm lựa chọn **Lần cập nhật gần nhất** bên cạnh **Ngày tạo** (mặc định, như trước).

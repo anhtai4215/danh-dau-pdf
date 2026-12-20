@@ -13,8 +13,8 @@ export const ROLE_HINT = {
   contrib: 'Tạo điểm, chỉ sửa điểm do mình tạo',
   viewer: 'Chỉ xem và xuất báo cáo',
 };
-const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works', 'teams'];
-const MANAGER_ONLY_P = ['works', 'teams']; // v2.8: danh sách công tác thi công; v2.13: đội thi công – chỉ Quản lý dự án được sửa
+const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works', 'teams', 'groups'];
+const MANAGER_ONLY_P = ['works', 'teams', 'groups']; // v2.8: danh sách công tác thi công; v2.13: đội thi công; v2.15: nhóm bản vẽ – chỉ Quản lý dự án được sửa
 const COLLS = ['drawings', 'markers', 'photos'];
 const KEEP_DAYS = 90, DAY = 864e5;
 const pad2 = n => String(n).padStart(2, '0');
@@ -57,7 +57,7 @@ const P = {
 
 /* ---------- local record ⇄ cloud document ---------- */
 function toRemote(store, r) {
-  if (store === 'drawings') return { name: r.name, pages: r.pages, created: r.created, updated: r.updated, by: r.by || '', pdf: P.pdf(r.projectId, r.id), thumb: P.dthumb(r.projectId, r.id) };
+  if (store === 'drawings') return { name: r.name, pages: r.pages, created: r.created, updated: r.updated, by: r.by || '', grp: r.grp || '', pdf: P.pdf(r.projectId, r.id), thumb: P.dthumb(r.projectId, r.id) };
   if (store === 'photos') {
     const rev = r.rev || '1';
     return { markerId: r.markerId, w: r.w || 0, h: r.h || 0, name: r.name || '', created: r.created || 0, cap: r.cap || '', by: r.by || '', rev,
@@ -74,7 +74,7 @@ function toRemote(store, r) {
 const strip = d => { const o = { ...d }; delete o.sv; delete o.deleted; delete o.deletedBy; return o; };
 function fromRemote(store, pid, id, d, local) {
   if (store === 'markers') { const r = { ...strip(d), id, projectId: pid }; r.photoIds = r.photoIds || []; r.extra = r.extra || {}; return r; }
-  if (store === 'drawings') return { id, projectId: pid, name: d.name, pages: d.pages, created: d.created, updated: d.updated, by: d.by || '',
+  if (store === 'drawings') return { id, projectId: pid, name: d.name, pages: d.pages, created: d.created, updated: d.updated, by: d.by || '', grp: typeof d.grp === 'string' ? d.grp : '',
     lastPage: local?.lastPage || 1, thumb: local?.thumb || null, _up: true };
   if (store === 'photos') {
     const r = { ...(local || {}), id, projectId: pid, markerId: d.markerId, w: d.w, h: d.h, name: d.name, created: d.created, cap: d.cap || '', by: d.by || '',
