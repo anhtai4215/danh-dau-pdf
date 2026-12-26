@@ -28,7 +28,7 @@ const friendlyMsgs = () => ({
   'storage/retry-limit-exceeded': t("Không tải được file từ máy chủ (quá thời gian chờ). Kiểm tra mạng rồi thử lại. Nếu mạng vẫn tốt mà lần nào cũng lỗi, báo người quản trị app kiểm tra cài đặt CORS của kho lưu trữ (Bước 6 trong hướng dẫn làm việc nhóm)."),
   'storage/object-not-found': t("File này chưa có trên máy chủ: người thêm bản vẽ/ảnh cần mở app khi có mạng để app gửi file lên. Thử lại sau ít phút."),
   'storage/unauthorized': t("Tài khoản của bạn không có quyền với file này. Nhờ người quản lý dự án kiểm tra quyền thành viên."),
-  'storage/unauthenticated': t("Phiên đăng nhập đã hết hạn. Hãy đăng xuất rồi đăng nhập lại."),
+  'storage/unauthenticated': t("Phiên đăng nhập đã hết hạn. Chạm dòng trạng thái đồng bộ để đăng nhập lại – không cần đăng xuất, dữ liệu trên máy được giữ nguyên."),
   'storage/quota-exceeded': t("Kho lưu trữ trên máy chủ đã vượt hạn mức. Báo người quản trị app."),
   'storage/bucket-not-found': t("Chưa tạo kho lưu trữ (Storage) trên Firebase. Báo người quản trị app."),
   'storage/no-default-bucket': t("Chưa tạo kho lưu trữ (Storage) trên Firebase. Báo người quản trị app."),
@@ -40,7 +40,8 @@ const friendlyMsgs = () => ({
 });
 const friendly = code => friendlyMsgs()[code]
   || (/^storage\//.test(code) && code !== 'storage/canceled' ? t("Lỗi kho lưu trữ ({0}). Thử lại sau; nếu vẫn lỗi, chụp màn hình gửi người quản trị app.", [code]) : '');
-const isPerm = e => ['permission-denied', 'unauthorized', 'unauthenticated'].includes(e?.code);
+const isPerm = e => ['permission-denied', 'unauthorized'].includes(e?.code);   // máy chủ từ chối quyền
+const isAuth = e => e?.code === 'unauthenticated';                             // v2.17: hết phiên đăng nhập – KHÁC với bị từ chối quyền
 
 /* stable JSON → 32-bit FNV-1a: lets us skip writes that change nothing shared (page viewed, backup date…) */
 const stable = v => v === null || typeof v !== 'object' ? JSON.stringify(v ?? null) : Array.isArray(v) ? '[' + v.map(stable).join(',') + ']'
@@ -152,6 +153,8 @@ const C = {
   enabled: false, A: null, user: null, H: {}, raw: null,
   pids: new Set(), roles: new Map(), watch: new Map(), caught: new Map(),
   gone: new Set(), skip: new Map(), flushing: false, flushTimer: null, flushAt: 0, again: false, backoff: 0, lastErr: '', dlBusy: false, dlAgain: false, fg: 0, projUnsub: null, started: false, waiters: [],
+  // v2.17
+  denied: new Set(), netFail: false, authErr: false, authTry: false, explicitOut: false, ups: new Set(), bw: 0, sent: 0, hidAt: 0, statusT: 0, statusTimer: null,
 };
 export const Cloud = {
   /** deps: { raw: {get, put, del, all, byIdx, delByIdx}, hooks: {onRemote, onChanges, onProjects, onGone, onStatus, toast} } */
@@ -167,6 +170,7 @@ export const Cloud = {
     C.A.onAuth(u => onUser(u));
     window.addEventListener('online', () => { C.backoff = 0; restartWatches(); schedule(300); fetchNeeds(); C.H.onStatus?.(); });
     window.addEventListener('offline', () => C.H.onStatus?.());
+    document.addEventListener('visibilitychange', onVisible); // v2.17: mở lại app → gửi tiếp ngay
     setInterval(() => { C.pids.forEach(pid => autoSnap(pid).catch(e => console.warn('autosnap', e))); }, 30 * 60e3);
     C.H.onStatus?.();
     return true;
@@ -191,7 +195,9 @@ export const Cloud = {
   /** v2.8: sửa danh sách công tác thi công – dự án cá nhân, hoặc Quản lý dự án nhóm */
   canEditWorks: pid => !C.pids.has(pid) || C.roles.get(pid) === 'manager',
   async signIn() { if (!C.A) throw new Error(t("Chưa cài đặt máy chủ Firebase")); await C.A.signIn(); },
-  async signOut() { await C.A?.signOut(); },
+  async signOut() { C.explicitOut = true; try { await C.A?.signOut(); } finally { C.explicitOut = false; } },
+  /** v2.17: hết phiên → đăng nhập lại đúng tài khoản đang dùng, không gỡ dữ liệu trên máy */
+  async reLogin() { await C.A.reLogin(); C.authErr = C.authTry = false; C.lastErr = ''; await retryAll(); },
   /** v2.16: gọi TRƯỚC khi app ghi điểm / bản vẽ của dự án nhóm: giữ bản gốc (_bh) – bản ghi từ bản cũ chưa có thì lấy bản trên máy nếu đang khớp máy chủ */
   async prep(store, rec) {
     if (!C.enabled || !rec || !(store === 'markers' || store === 'drawings') || !C.pids.has(rec.projectId)) return;
@@ -208,12 +214,21 @@ export const Cloud = {
     queue(store, rec.id, rec.projectId, op === 'del', op === 'del' ? { by: rec.by || '', drawingId: rec.drawingId, markerId: rec.markerId } : null);
   },
   pending: async pid => (await C.raw.all('outbox')).filter(o => !pid || o.pid === pid).length,
+  /** v2.17: chi tiết hộp thư đi: tổng, số bị máy chủ từ chối, số theo loại */
+  async pendingInfo(pid) {
+    const r = { n: 0, blocked: 0, projects: 0, markers: 0, drawings: 0, photos: 0 };
+    for (const o of await C.raw.all('outbox')) { if (pid && o.pid !== pid) continue; r.n++; if (o.blocked) r.blocked++; if (o.store in r) r[o.store]++; }
+    return r;
+  },
+  retry: () => retryAll(), discardBlocked,
   status() {
     if (!C.enabled) return { state: 'off' };
     if (!C.user) return { state: 'signedout' };
     if (!navigator.onLine) return { state: 'offline' };
+    if (C.authErr) return { state: 'auth' };
     if (C.lastErr) return { state: 'error', msg: C.lastErr };
-    return { state: C.flushing ? 'syncing' : 'ok' };
+    if (C.flushing) return { state: 'syncing', sent: C.sent };
+    return { state: C.netFail ? 'weak' : 'ok' };
   },
   flush: () => schedule(0),
   shareProject, deleteProject, setMember, members, listSnapshots, makeSnapshot: (pid) => makeSnapshot(pid, 'manual'), restoreSnapshot,
@@ -236,14 +251,21 @@ window.__pmCloud = Cloud;
 /* ---------- account ---------- */
 async function onUser(u) {
   const prev = C.user?.email;
+  if (u && prev !== u.email) { // v2.17: tài khoản khác đăng nhập khi máy còn thay đổi chưa gửi của tài khoản cũ → hỏi trước, không tự xóa
+    const other = (await C.raw.all('projects')).filter(p => p.cloud && p.acct && p.acct !== u.email), ids = new Set(other.map(p => p.id));
+    const n = ids.size ? (await C.raw.all('outbox')).filter(o => ids.has(o.pid)).length : 0;
+    if (n && C.H.askSwitch && !(await C.H.askSwitch(other[0].acct, n, u.email))) { await C.A.signOut(); return; }
+  }
   C.user = u;
+  if (u) C.authErr = false;
   if (u) {
     // projects of another account that was signed in on this phone before: not ours to keep
     for (const p of await C.raw.all('projects')) if (p.cloud && p.acct && p.acct !== u.email) await removeLocal(p.id);
     if (prev !== u.email) startProjects();
   } else {
     C.projUnsub?.(); C.projUnsub = null; stopWatches();
-    if (prev) for (const p of await C.raw.all('projects')) if (p.cloud) await removeLocal(p.id); // explicit sign-out
+    // v2.17: chỉ gỡ dự án khi người dùng TỰ bấm Đăng xuất. Máy chủ / trình duyệt tự kết thúc phiên → giữ nguyên dữ liệu, đăng nhập lại là gửi tiếp
+    if (prev && C.explicitOut) for (const p of await C.raw.all('projects')) if (p.cloud) await removeLocal(p.id);
   }
   C.H.onStatus?.(); C.H.onProjects?.();
 }
@@ -262,6 +284,7 @@ async function onProjectDocs(changes) {
       role: data.roles[me], ownerEmail: data.ownerEmail, roles: data.roles, cnt: data.cnt || {}, reported: !!data.reported || !!local?.reported, snapAt: data.snapAt || 0 };
     if (!pendingP) Object.assign(rec, pick(data, SHARED_P));
     C.H.clean?.('projects', rec); // v2.16
+    if (local && local.role !== rec.role) unblock(id); // v2.17: vừa được đổi quyền → thử gửi lại các mục từng bị từ chối
     rec.seq = Math.max(local?.seq || 1, data.seq || 1);
     rec._sh = hash(pick(rec, SHARED_P));
     await C.raw.put('projects', rec);
@@ -304,7 +327,11 @@ async function checkAccess(pid) {
   (checkAccess.busy ||= new Set()).add(pid);
   try {
     let d = null, gone = false;
-    try { d = await C.A.get(pid); gone = !d || d.deleted || !d.roles?.[C.user?.email]; } catch (e) { gone = isPerm(e); }
+    try { d = await C.A.get(pid); gone = !d || d.deleted || !d.roles?.[C.user?.email]; } catch (e) {
+      gone = isPerm(e);
+      // v2.17: máy chủ từ chối (có thể do luật đặt sai) mà máy còn thay đổi chưa gửi → giữ lại, không gỡ dự án khỏi máy
+      if (gone && await Cloud.pending(pid)) { gone = false; schedule(300); }
+    }
     if (gone) { await removeLocal(pid); C.H.onGone?.(pid, d?.deleted ? 'deleted' : 'removed'); }
     else if (d) await onProjectDocs([{ id: pid, data: d }]);
   } finally { checkAccess.busy.delete(pid); }
@@ -359,6 +386,7 @@ async function onCaughtUp(pid) {
 /* ---------- sending changes (outbox) ---------- */
 async function queue(store, id, pid, del, info) {
   await C.raw.put('outbox', { k: store + '/' + id, store, id, pid, del: !!del, info: info || null, ts: Date.now() + Math.random() });
+  C.denied.delete(store + '/' + id);
   schedule(700); C.H.onStatus?.();
 }
 /** v2.9: hẹn gửi sau ms – không lùi một lần hẹn sớm hơn (trước đây mỗi lần sửa lại lùi giờ gửi, sửa liên tục thì chưa gửi được) */
@@ -370,34 +398,51 @@ function schedule(ms) {
 }
 /* v2.9: điểm (nhỏ) gửi trước bản vẽ và ảnh (nặng) – máy khác thấy điểm mới ngay, ảnh về sau */
 const ORDER = { projects: 0, markers: 1, drawings: 2, photos: 3 };
-const PHOTO_PAR = 3;  // số ảnh tải lên cùng lúc
+const PHOTO_PAR = 3;  // số ảnh tải lên cùng lúc khi mạng tốt
+const GOOD_BW = 100e3; // v2.17: từ 100 KB/giây trở lên mới gửi 3 ảnh cùng lúc; mạng yếu hoặc chưa biết → từng ảnh một
+const STALL = 90e3;    // v2.17: file nặng chỉ bị coi là lỗi khi 90 giây liền không gửi thêm được byte nào (không giới hạn tổng thời gian)
+const DOC_T = 45e3;    // thời gian chờ tối đa của một lần ghi Firestore
+const MAX_BACKOFF = 30e3;
 const BATCH_N = 200;  // số điểm gửi trong một lần ghi
 const NUM_N = 100;    // số điểm mới được cấp số trong một giao dịch
 async function flush() {
   if (!C.user || !navigator.onLine) return;
   if (C.flushing) { C.again = true; return; } // v2.9: có thay đổi mới trong lúc đang gửi → gửi tiếp ngay sau lượt này
-  C.flushing = true; C.again = false; C.H.onStatus?.();
+  C.flushing = true; C.again = false; if (!C.netFail) C.sent = 0; C.H.onStatus?.();
   let retry = false, wait = false;
   try {
     const all = (await C.raw.all('outbox')).sort((a, b) => ORDER[a.store] - ORDER[b.store] || a.ts - b.ts), items = [];
     for (const it of all) {
       if (!C.pids.has(it.pid)) { await C.raw.del('outbox', it.k); continue; }
+      if (it.blocked && C.denied.has(it.k)) continue; // v2.17: đã bị từ chối trong lần mở app này – giữ trên máy, chờ thử lại
       // wait until each project has caught up with the server once (so the daily version is taken before our own changes)
       const cs = C.caught.get(it.pid); if (cs && !cs.done && Date.now() - cs.t0 < 20e3) { wait = true; continue; }
       items.push(it);
     }
-    const ok = it => { C.lastErr = ''; C.backoff = 0; return done(it); };
-    /** one item failed: true = stop this round (network) */
+    const ok = async it => { C.lastErr = ''; C.backoff = 0; C.netFail = false; C.authErr = C.authTry = false; await done(it); statusSoon(); };
+    /** one item failed: true = stop this round (network / signed-out session). v2.17: không lỗi nào làm mất thay đổi trên máy */
     const fail = async (it, e) => {
-      if (isPerm(e)) { await C.raw.del('outbox', it.k); await revert(it); C.H.toast?.(t("Không có quyền sửa nội dung này – đã lấy lại bản trên máy chủ")); return false; }
-      if (isNet(e)) { retry = true; return true; }
+      if (isAuth(e)) { // hết phiên: xin mã đăng nhập mới; không được thì báo người dùng đăng nhập lại
+        retry = true;
+        if (C.authTry) { C.authErr = true; return true; } // đã xin mã mới mà vẫn bị từ chối
+        try { await withTimeout(C.A.refresh(), 20e3, 'refresh'); C.authTry = true; } catch (x) { if (isNet(x)) C.netFail = true; else C.authErr = true; }
+        return true;
+      }
+      if (isPerm(e)) { await block(it); return false; }
+      if (isNet(e)) { retry = true; C.netFail = true; return true; }
       console.warn('push', it.k, e); C.lastErr = e.message || String(e); retry = true; return false;
     };
     const one = async it => {
-      try { await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k); await ok(it); if (!it.del && it.store !== 'projects') await afterPush(it.store, it.id, it.pid); return false; }
+      try {
+        await withTimeout(C.A.token(), 20e3, 'token');
+        // v2.17: ảnh và bản vẽ không cắt theo tổng thời gian (trước đây mạng yếu thì gửi lại từ đầu mãi) – xem STALL trong put()
+        await (it.store === 'drawings' || it.store === 'photos' ? pushOne(it) : withTimeout(pushOne(it), 30e3, it.k));
+        await ok(it); if (!it.del && it.store !== 'projects') await afterPush(it.store, it.id, it.pid); return false; }
       catch (e) { return fail(it, e); }
     };
     let stop = false;
+    // v2.17: phiên đăng nhập hỏng thì dừng ngay từ đầu, để yêu cầu không có mã đăng nhập không bị hiểu nhầm là "không có quyền"
+    if (items.length) { try { await withTimeout(C.A.token(), 20e3, 'token'); } catch (e) { stop = await fail(items[0], e); } }
     // 1. dự án
     for (const it of items.filter(i => i.store === 'projects')) if (stop = await one(it)) break;
     // 2. điểm: gom nhiều điểm vào một lần ghi; điểm mới cấp số cả loạt trong một giao dịch (v2.9)
@@ -408,7 +453,11 @@ async function flush() {
     if (!stop) {
       const q = items.filter(i => i.store === 'photos');
       // có điểm mới trong lúc đang gửi ảnh (C.again) → dừng lấy ảnh tiếp, lượt sau gửi điểm trước rồi gửi nốt ảnh
-      await Promise.all(Array.from({ length: PHOTO_PAR }, async () => { while (q.length && !stop && !C.again) { if (await one(q.shift())) stop = true; } }));
+      // v2.17: bắt đầu 1 ảnh; đo thấy mạng tốt mới thêm 2 luồng nữa, mạng yếu đi thì luồng phụ tự nghỉ
+      let extra = [];
+      const more = () => { if (!extra.length && C.bw >= GOOD_BW) extra = Array.from({ length: PHOTO_PAR - 1 }, () => lane(false)); };
+      const lane = async main => { while (q.length && !stop && !C.again && (main || C.bw >= GOOD_BW)) { if (await one(q.shift())) stop = true; if (main) more(); } };
+      await lane(true); await Promise.all(extra);
     }
     // a project that never had a version (just shared): keep the first one as soon as its data is on the server
     for (const pid of new Set(items.map(i => i.pid))) if (C.pids.has(pid) && !(await Cloud.pending(pid))) {
@@ -416,10 +465,45 @@ async function flush() {
     }
   } finally {
     C.flushing = false; C.H.onStatus?.();
-    if (retry) { C.backoff = Math.min(60e3, (C.backoff || 2e3) * 2); schedule(C.backoff); }
+    if (retry) { C.backoff = Math.min(MAX_BACKOFF, (C.backoff || 2e3) * 2); schedule(C.backoff); }
     else if (wait) schedule(1500);   // chỉ đang đợi nhận xong dữ liệu từ máy chủ – thử lại sau 1,5 giây, không tăng dần
     else if (C.again) schedule(50);
   }
+}
+/* ---------- v2.17: mở lại app, bị từ chối, thử lại ---------- */
+/** báo trạng thái, tối đa khoảng 2 lần mỗi giây (để số còn lại giảm dần trong lúc gửi) */
+function statusSoon() {
+  if (C.statusTimer) return;
+  C.statusTimer = setTimeout(() => { C.statusTimer = null; C.H.onStatus?.(); }, 500);
+}
+function onVisible() {
+  if (document.hidden) { C.hidAt = Date.now(); return; }
+  if (!C.user) return;
+  // app vừa ở nền: đường truyền cũ có thể đã chết mà không báo → chỉ chờ thêm 30 giây thay vì 90 giây
+  if (Date.now() - C.hidAt > 10e3) for (const u of C.ups) u.last = Math.min(u.last, Date.now() - STALL + 30e3);
+  C.backoff = 0; schedule(0); fetchNeeds();
+}
+/** máy chủ từ chối một mục: giữ nguyên trên máy, đánh dấu để người dùng biết; tự thử lại khi mở lại app hoặc được đổi quyền */
+async function block(it) {
+  C.denied.add(it.k);
+  const now = await C.raw.get('outbox', it.k); if (!now || now.ts !== it.ts) { C.denied.delete(it.k); return; }
+  if (!now.blocked) C.H.toast?.(t("Máy chủ từ chối một số thay đổi – vẫn giữ trên máy. Chạm dòng trạng thái để xem."), 5000);
+  await C.raw.put('outbox', { ...now, blocked: Date.now() }); statusSoon();
+}
+function unblock(pid) { for (const k of [...C.denied]) C.raw.get('outbox', k).then(o => { if (!o || o.pid === pid) { C.denied.delete(k); schedule(300); } }); }
+async function retryAll() { C.denied.clear(); C.backoff = 0; schedule(0); }
+/** người dùng chọn bỏ các mục bị từ chối: lấy lại bản trên máy chủ. Đọc được máy chủ rồi mới xóa mục trên máy. Trả về số mục đã bỏ */
+async function discardBlocked(pid) {
+  let n = 0; const pids = new Set();
+  for (const it of await C.raw.all('outbox')) {
+    if (!it.blocked || (pid && it.pid !== pid)) continue;
+    let d = null;
+    try { d = await withTimeout(it.store === 'projects' ? C.A.get(it.pid) : C.A.get(it.pid, it.store, it.id), DOC_T, 'get'); }
+    catch (e) { if (!isPerm(e)) throw e; } // không còn quyền đọc: bỏ mục này, checkAccess bên dưới sẽ xử lý cả dự án
+    await C.raw.del('outbox', it.k); C.denied.delete(it.k); await revert(it, d); n++; pids.add(it.pid);
+  }
+  for (const p of pids) checkAccess(p);
+  C.H.onStatus?.(); return n;
 }
 /** xóa mục khỏi hộp thư đi nếu không bị sửa thêm trong lúc gửi */
 /** v2.16: sau khi gửi xong một bản ghi: nếu trong lúc chờ gửi đã bỏ qua bản từ máy chủ → tải lại bản đầy đủ; báo trường đã ghi đè */
@@ -428,7 +512,7 @@ async function afterPush(coll, id, pid) {
   if (await C.raw.get('outbox', k)) return; // vẫn còn thay đổi chưa gửi – để lần gửi sau
   C.skip.delete(k);
   if (sk.fields.size) { try { C.H.onConflict?.(pid, coll, id, [...sk.fields], sk.actor); } catch (e) { console.warn('conflict', e); } }
-  try { const d = await C.A.get(pid, coll, id); if (d) await applyRemote(pid, coll, [{ id, data: d }], false); } catch (e) { console.warn('refetch', e); }
+  try { const d = await withTimeout(C.A.get(pid, coll, id), DOC_T, 'get'); if (d) await applyRemote(pid, coll, [{ id, data: d }], false); } catch (e) { console.warn('refetch', e); }
 }
 async function done(it) { const now = await C.raw.get('outbox', it.k); if (now && now.ts === it.ts) await C.raw.del('outbox', it.k); }
 /** v2.9: gửi các điểm theo lô. Lỗi một lô (VD có điểm không đủ quyền) → gửi lại từng điểm để xử lý riêng. Trả về true nếu mất mạng. */
@@ -492,13 +576,13 @@ async function pushOne(it) {
   if (store === 'drawings') {
     if (!rec._up) {
       const pdf = await C.raw.get('pdfs', id); if (!pdf?.blob) throw Object.assign(new Error('pdf missing'), { code: 'local' });
-      await C.A.put(P.pdf(pid, id), pdf.blob);
+      if (!rec._upF) { await C.A.put(P.pdf(pid, id), pdf.blob); await patchLocal('drawings', id, { _upF: true }); } // v2.17: PDF đã lên rồi thì không gửi lại
       if (rec.thumb) await C.A.put(P.dthumb(pid, id), rec.thumb);
     }
     if (!rec.by) rec.by = me.email;
     const data = toRemote('drawings', rec);
-    if (!rec._up) await C.A.set(pid, 'drawings', id, data); // bản vẽ mới
-    else { const patch = patchOf('drawings', data, rec); if (patch) await C.A.update(pid, 'drawings', id, patch, data); } // v2.16: chỉ gửi trường đã đổi (đổi tên không mất nhóm)
+    if (!rec._up) await withTimeout(C.A.set(pid, 'drawings', id, data), DOC_T, 'set'); // bản vẽ mới
+    else { const patch = patchOf('drawings', data, rec); if (patch) await withTimeout(C.A.update(pid, 'drawings', id, patch, data), DOC_T, 'set'); } // v2.16: chỉ gửi trường đã đổi (đổi tên không mất nhóm)
     return patchLocal('drawings', id, { _up: true, by: rec.by, _sh: hash(data), ...baseOf('drawings', data) });
   }
   if (store === 'photos') {
@@ -506,13 +590,13 @@ async function pushOne(it) {
     if (rec._up !== rec.rev) {
       if (rec._have !== rec.rev && rec._have != null) return; // file of this version not on this phone: someone else's, already uploaded
       if (!rec.blob) return;
-      await C.A.put(P.photo(pid, id, rec.rev), rec.blob);
+      if (rec._upB !== rec.rev) { await C.A.put(P.photo(pid, id, rec.rev), rec.blob); await patchLocal('photos', id, { _upB: rec.rev }); } // v2.17: file đã lên thì không gửi lại
       if (rec.thumb) await C.A.put(P.pthumb(pid, id, rec.rev), rec.thumb);
     }
-    if (rec.orig && !rec._upO) await C.A.put(P.orig(pid, id), rec.orig);
+    if (rec.orig && !rec._upO) { await C.A.put(P.orig(pid, id), rec.orig); await patchLocal('photos', id, { _upO: true }); }
     if (!rec.by) rec.by = me.email;
     const data = toRemote('photos', rec);
-    await C.A.set(pid, 'photos', id, data);
+    await withTimeout(C.A.set(pid, 'photos', id, data), DOC_T, 'set');
     return patchLocal('photos', id, { rev: rec.rev, _have: rec._have ?? rec.rev, _up: rec.rev, _upO: !!rec.orig, by: rec.by, _sh: hash(data) });
   }
   if (store === 'markers') {
@@ -553,12 +637,12 @@ async function patchLocal(store, id, patch) {
   Object.assign(r, patch); await C.raw.put(store, r);
   C.H.patch?.(store, id, patch);
 }
-async function revert(it) {
+/** đưa bản ghi trên máy về bản d của máy chủ (d = null: máy chủ chưa có → bỏ khỏi máy) */
+async function revert(it, d) {
   try {
-    if (it.store === 'projects') { const d = await C.A.get(it.pid); if (d) await onProjectDocs([{ id: it.pid, data: d }]); return; }
-    const d = await C.A.get(it.pid, it.store, it.id);
+    if (it.store === 'projects') { if (d) await onProjectDocs([{ id: it.pid, data: d }]); return; }
     if (d) await applyRemote(it.pid, it.store, [{ id: it.id, data: d }], false);
-    else { await C.raw.del(it.store, it.id); C.H.onRemote?.(it.pid, it.store, [], [it.id]); }
+    else { await C.raw.del(it.store, it.id); if (it.store === 'drawings') await C.raw.del('pdfs', it.id); C.H.onRemote?.(it.pid, it.store, [], [it.id]); }
   } catch (e) { console.warn('revert', e); }
 }
 
@@ -826,6 +910,14 @@ async function firebaseAdapter(cfg) {
       }
     }),
     signOut: wrap(() => F.signOut(auth)),
+    /** v2.17: xin mã đăng nhập mới / đăng nhập lại đúng tài khoản đang dùng (chọn nhầm tài khoản khác → báo lỗi, không đổi gì) */
+    //   token(): mã đăng nhập còn hạn; hết hạn thì gia hạn. Gia hạn bị từ chối (hết phiên, khóa API cấu hình sai…) = 'unauthenticated': lỗi tạm, không đụng dữ liệu trên máy
+    token: async () => {
+      try { await auth.currentUser?.getIdToken(); }
+      catch (e) { const x = E(e); if (!isNet(x)) x.code = 'unauthenticated'; throw x; }
+    },
+    refresh: wrap(async () => { await auth.currentUser?.getIdToken(true); }),
+    reLogin: wrap(async () => { const pr = new F.GoogleAuthProvider(); pr.setCustomParameters({ login_hint: auth.currentUser?.email || '' }); await F.reauthenticateWithPopup(auth.currentUser, pr); }),
     watchProjects: (email, cb, onErr) => F.onSnapshot(F.query(F.collection(db, 'projects'), F.where('members', 'array-contains', email)),
       s => { const ch = s.docChanges().filter(c => !c.doc.metadata.hasPendingWrites).map(c => ({ id: c.doc.id, data: c.type === 'removed' ? null : out(c.doc) })); if (ch.length) cb(ch); }, e => onErr(E(e))),
     watch: (pid, coll, since, cb, onErr) => {
@@ -887,8 +979,27 @@ async function firebaseAdapter(cfg) {
       }
     }),
     // v2.16: kiểu file theo đuôi (luật Storage kiểm kiểu file) + ghi người tải lên (customMetadata.by) để chỉ người đó được ghi lại đúng file của mình
-    put: wrap((path, blob) => F.uploadBytes(F.ref(st, path), blob, { contentType: /\.pdf$/.test(path) ? 'application/pdf' : /\.jpg$/.test(path) ? 'image/jpeg' : (blob.type || 'application/octet-stream'),
-      customMetadata: { by: auth.currentUser?.email?.toLowerCase() || '' } })),
+    // v2.17: gửi theo từng phần (uploadBytesResumable) – rớt mạng ngắn thì gửi tiếp phần còn lại; đứng yên quá STALL → HỦY hẳn rồi mới báo lỗi mạng
+    //   (trước đây lần gửi cũ vẫn chạy ngầm, chiếm đường truyền của lần gửi lại)
+    put: wrap((path, blob) => new Promise((res, rej) => {
+      const task = F.uploadBytesResumable(F.ref(st, path), blob, { contentType: /\.pdf$/.test(path) ? 'application/pdf' : /\.jpg$/.test(path) ? 'image/jpeg' : (blob.type || 'application/octet-stream'),
+        customMetadata: { by: auth.currentUser?.email?.toLowerCase() || '' } });
+      const u = { last: Date.now(), at: 0 }, t0 = Date.now(); C.ups.add(u);
+      const end = () => { clearInterval(iv); C.ups.delete(u); };
+      const iv = setInterval(() => {
+        if (Date.now() - u.last < STALL) return;
+        end(); try { task.cancel(); } catch {}
+        C.bw = 0; rej(Object.assign(new Error('upload stalled'), { code: 'unavailable' }));
+      }, 3e3);
+      task.on('state_changed', s => {
+        const n = s.bytesTransferred || 0; if (n <= u.at) return;
+        C.sent += n - u.at; u.at = n; u.last = Date.now(); C.netFail = false; statusSoon();
+      }, e => { end(); if (isNet(E(e))) C.bw = 0; rej(e); }, () => {
+        // tốc độ cả đường truyền ≈ tốc độ file này × số file đang gửi cùng lúc
+        if (blob.size > 50e3) C.bw = blob.size / Math.max(1, Date.now() - t0) * 1000 * C.ups.size;
+        end(); res();
+      });
+    })),
     fetch: wrap(path => F.getBlob(F.ref(st, path))),
     remove: wrap(async path => { try { await F.deleteObject(F.ref(st, path)); } catch (e) { if (e.code !== 'storage/object-not-found') throw e; } }),
   };

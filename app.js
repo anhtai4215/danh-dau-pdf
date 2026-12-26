@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.16.0';
+const APP_VERSION = '2.17.1';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -3903,6 +3903,7 @@ async function buildReport0(cfg, AL) {
       text(cfg.drawing ? t("PHỤ LỤC 2") : t("PHỤ LỤC"), M, y + 12, B, 13, DARK);
       text(t("CHI TIẾT CÁC VỊ TRÍ GHI NHẬN VÀ HÌNH ẢNH HIỆN TRƯỜNG"), M, y + 30, B, 11, '#334155');
       y += 46;
+      const STEP_DONE = '#15803d'; // màu chữ bước thi công đã xong
       const COLS = cfg.perRow || 2, GAP = 8, CELLW = (CW - GAP * (COLS - 1)) / COLS, CELLH = CELLW * 0.75, CAP = 13;
       let i = 0, lastCat = null;
       for (const m of ms) {
@@ -3917,7 +3918,8 @@ async function buildReport0(cfg, AL) {
         { const wp = workProg(m); if (wp) exs.unshift({ l: t("Hạng mục thi công – {0} ({1}/{2})", [wp.w.name, wp.done, wp.total]), lines: wp.w.steps.flatMap((st, k) => {
           const d = m.steps?.[st.id];
           const tm = d && teamsOf(P).length ? stepTeam(m, st.id) : '', oth = tm && markTeam(m) && tm !== markTeam(m);
-          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') + (tm ? ' · ' + teamName(tm) + (oth ? ' ' + t("(đội khác)") : '') : '') : t("chưa làm")), R, 9.2, CW - 34);
+          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') + (tm ? ' · ' + teamName(tm) + (oth ? ' ' + t("(đội khác)") : '') : '') : t("chưa làm")), R, 9.2, CW - 34)
+            .map(s => d ? { s, color: STEP_DONE } : s); // v2.17.1: bước đã xong in chữ xanh lá
         }) }); }
         const cells = [];
         if (cfg.snip) cells.push({ snip: true, label: t("Vị trí trên bản vẽ (trang {0})", [m.page]) });
@@ -3943,7 +3945,7 @@ async function buildReport0(cfg, AL) {
         nl.forEach(l => { ensure(14); text(l, M + 32, y + 10, R, 9.5, '#1e293b'); y += 13.5; });
         for (const e of exs) {
           ensure(26); text(e.l + ':', M + 32, y + 10, B, 8.8, '#334155'); y += 13;
-          e.lines.forEach(l => { ensure(13); text(l, M + 32, y + 10, R, 9.2, '#1e293b'); y += 12.5; });
+          e.lines.forEach(l => { ensure(13); text(l.s ?? l, M + 32, y + 10, R, 9.2, l.color || '#1e293b'); y += 12.5; });
         }
         y += 8;
         if (y - y0 > 40 && pg === pg0) pg.drawRectangle({ x: M + 11, y: H - y + 6, width: 2, height: Math.max(0, y - y0 - 34), color: C(st.color) });
@@ -4581,17 +4583,17 @@ async function restoreBackup(file) {
     for (const d of man.drawings) {
       $('#busyText').textContent = t("Đang khôi phục bản vẽ {0}…", [d.name]);
       await DB.put('pdfs', { id: dMap.get(d.id), blob: await readBlob(d.pdf) });
-      const dr = { ...d, id: dMap.get(d.id), projectId: pid, thumb: await readBlob(d.thumb), pdf: undefined }; cleanDwg(dr); // v2.16: kiểm dữ liệu file .pmk
+      const dr = { ...d, id: dMap.get(d.id), projectId: pid, thumb: await readBlob(d.thumb), pdf: undefined }; dropSync(dr); cleanDwg(dr); // v2.16: kiểm dữ liệu file .pmk
       await DB.put('drawings', dr);
     }
     for (const [i, ph] of man.photos.entries()) {
       if (i % 10 === 0) $('#busyText').textContent = t("Đang khôi phục ảnh {0}/{1}…", [i + 1, man.photos.length]);
       const pr = { ...ph, id: phMap.get(ph.id), projectId: pid, markerId: mkMap.get(ph.markerId), blob: await readBlob(ph.blob), thumb: await readBlob(ph.thumb), orig: ph.orig ? await readBlob(ph.orig) : undefined };
-      cleanPhoto(pr); await DB.put('photos', pr);
+      dropSync(pr); cleanPhoto(pr); await DB.put('photos', pr);
     }
     for (const m of man.markers) {
       const r = { ...m, id: mkMap.get(m.id), projectId: pid, drawingId: dMap.get(m.drawingId), photoIds: (Array.isArray(m.photoIds) ? m.photoIds : []).map(x => phMap.get(x)).filter(Boolean) };
-      if (cleanMark(r)) await DB.put('markers', r);
+      dropSync(r); if (cleanMark(r)) await DB.put('markers', r);
     }
     const exists = (await DB.all('projects')).some(x => x.name === man.project.name);
     await DB.put('projects', cleanProject({ ...man.project, id: pid, name: cStr(man.project.name, 2000) + (exists ? t(" (khôi phục)") : ''), updated: now, lastBackup: now, backupSnooze: 0 }));
@@ -4669,6 +4671,8 @@ async function openInBrowserHelp() {
     },
   });
 }
+/** v2.17: bản ghi khôi phục từ .pmk là bản ghi MỚI – bỏ dấu "đã gửi lên máy chủ" (_up…) của dự án cũ, nếu không khi chia sẻ sẽ không gửi file */
+function dropSync(r) { for (const k in r) if (k[0] === '_') delete r[k]; }
 async function doSignOut() {
   const n = await Cloud.pending();
   if (!await confirmBox(t("Đăng xuất?"), t("Các dự án nhóm sẽ được gỡ khỏi máy này (dữ liệu vẫn còn trên máy chủ, đăng nhập lại là có).") +
@@ -4693,21 +4697,57 @@ let syncSeq = 0;
 async function renderSync() {
   const my = ++syncSeq, st = Cloud.status();
   const pid = S.project && Cloud.isCloud(S.project.id) ? S.project.id : null;
-  const nAll = st.state === 'off' ? 0 : await Cloud.pending(), nP = pid ? await Cloud.pending(pid) : 0;
+  const none = { n: 0, blocked: 0 }, iAll = st.state === 'off' ? none : await Cloud.pendingInfo(), iP = pid ? await Cloud.pendingInfo(pid) : none, nAll = iAll.n, nP = iP.n;
   if (my !== syncSeq) return;
-  const txt = n => ({
-    signedout: t("Chưa đăng nhập – thay đổi sẽ được gửi khi đăng nhập"),
-    offline: n ? t("Mất mạng – {0} thay đổi chờ gửi", [n]) : t("Mất mạng – vẫn làm việc bình thường"),
-    syncing: t("Đang đồng bộ…") + (n ? ` (${n})` : ''),
-    error: t("Lỗi đồng bộ – sẽ thử lại: {0}", [st.msg || '']),
-    ok: n ? t("Chờ gửi {0} thay đổi", [n]) : t("Đã đồng bộ"),
-  }[st.state] || '');
-  const cls = { ok: 'ok', syncing: 'busy', offline: 'warn', signedout: 'warn', error: 'err' }[st.state] || '';
-  const hs = $('#homeSync'); if (hs) { hs.className = 'sync-st ' + cls; hs.textContent = st.state === 'off' ? '' : txt(nAll); }
+  // v2.17: xanh lá CHỈ khi đã gửi hết; còn chờ gửi = cam; bị từ chối / hết phiên = đỏ. Số còn lại giảm dần trong lúc gửi
+  const view = (n, inf) => {
+    const wait = n - inf.blocked, mb = st.sent >= 1e5 ? ' · ' + t("đã gửi {0}", [fmtSize(st.sent)]) : '';
+    switch (st.state) {
+      case 'signedout': return ['warn', t("Chưa đăng nhập – thay đổi sẽ được gửi khi đăng nhập")];
+      case 'offline': return ['warn', n ? t("Mất mạng – {0} thay đổi chờ gửi", [n]) : t("Mất mạng – vẫn làm việc bình thường")];
+      case 'auth': return ['err', t("Hết phiên đăng nhập – chạm để đăng nhập lại") + (n ? ` (${n})` : '')];
+      case 'error': return ['err', t("Lỗi đồng bộ – sẽ thử lại: {0}", [st.msg || ''])];
+    }
+    if (st.state === 'syncing' && wait > 0) return ['sending', t("Đang gửi… còn {0} thay đổi", [wait]) + mb];
+    if (st.state === 'weak' && wait > 0) return ['warn', t("Mạng yếu – còn {0} thay đổi, app tự gửi lại", [wait])];
+    if (wait > 0) return ['warn', t("Chờ gửi {0} thay đổi", [wait])];
+    if (inf.blocked) return ['err', t("{0} thay đổi bị máy chủ từ chối – chạm để xem", [inf.blocked])];
+    return st.state === 'syncing' ? ['sending', t("Đang đồng bộ…")] : ['ok', t("Đã đồng bộ")];
+  };
+  const act = n => n > 0 || st.state === 'auth';
+  const hs = $('#homeSync'); if (hs) { const [cls, tx] = st.state === 'off' ? ['', ''] : view(nAll, iAll); hs.className = 'sync-st ' + cls + (act(nAll) ? ' tap' : ''); hs.textContent = tx; hs.onclick = act(nAll) ? () => syncBox() : null; }
   const bar = $('#pjSync'); if (!bar) return;
   bar.hidden = !pid;
-  if (pid) { bar.className = 'sync-bar ' + cls; bar.innerHTML = `<svg><use href="#i-cloud"/></svg><span>${esc(txt(nP))}</span>` + (st.state === 'signedout' ? `<button class="link-btn" id="syncIn">${esc(t("Đăng nhập"))}</button>` : ''); $('#syncIn') && ($('#syncIn').onclick = doSignIn); }
+  if (pid) {
+    const [cls, tx] = view(nP, iP);
+    bar.className = 'sync-bar ' + cls + (act(nP) ? ' tap' : ''); bar.innerHTML = `<svg><use href="#i-cloud"/></svg><span>${esc(tx)}</span>` + (st.state === 'signedout' ? `<button class="link-btn" id="syncIn">${esc(t("Đăng nhập"))}</button>` : '');
+    bar.onclick = act(nP) && st.state !== 'signedout' ? () => syncBox(pid) : null;
+    $('#syncIn') && ($('#syncIn').onclick = doSignIn);
+  }
 }
+/** v2.17: chạm dòng trạng thái → còn gì chưa gửi, gửi ngay, đăng nhập lại, xử lý mục bị từ chối */
+async function syncBox(pid) {
+  const st = Cloud.status(), i = await Cloud.pendingInfo(pid);
+  if (!i.n && st.state !== 'auth') return;
+  const li = [[i.markers, t("{0} điểm", [i.markers])], [i.photos, t("{0} ảnh", [i.photos])], [i.drawings, t("{0} bản vẽ", [i.drawings])], [i.projects, t("Thông tin dự án")]].filter(x => x[0]).map(x => `<li>${esc(x[1])}</li>`).join('');
+  const html = (li ? `<p>${esc(t("Đã lưu trên máy này, chưa lên máy chủ:"))}</p><ul>${li}</ul>` : '') +
+    (st.state === 'auth' ? `<p>${esc(t("Phiên đăng nhập đã hết hạn. Đăng nhập lại đúng tài khoản {0} để gửi tiếp. Không cần đăng xuất.", [Cloud.user?.email || '']))}</p>` : '') +
+    (i.blocked ? `<p><b>${esc(t("{0} thay đổi bị máy chủ từ chối.", [i.blocked]))}</b> ${esc(t("Thường do quyền trong dự án vừa đổi. Nhờ Quản lý dự án kiểm tra quyền, rồi bấm Gửi ngay."))}</p>` : '') +
+    `<p class="muted">${esc(t("Bạn vẫn dùng app bình thường trong lúc gửi. Nếu chuyển sang app khác hoặc tắt màn hình, việc gửi có thể tạm dừng và chạy tiếp khi mở lại app. Đừng đăng xuất hay gỡ app khi chưa gửi xong."))}</p>`;
+  const v = await modal({ title: t("Thay đổi chưa gửi"), html, buttons: [
+    ...(i.blocked ? [{ label: t("Bỏ mục bị từ chối"), value: 'drop' }] : []), { label: t("Đóng"), value: null },
+    st.state === 'auth' ? { label: t("Đăng nhập lại"), value: 'login', cls: 'primary' } : { label: t("Gửi ngay"), value: 'send', cls: 'primary' }] });
+  if (v === 'send') { if (!navigator.onLine) toast(t("Đang mất mạng – app sẽ tự gửi khi có mạng")); Cloud.retry(); }
+  if (v === 'login') {
+    try { await Cloud.reLogin(); renderSync(); }
+    catch (e) { if (!/popup-closed|cancelled-popup/.test(e.code || '')) modal({ title: t("Không đăng nhập được"), html: esc(/user-mismatch/.test(e.code || '') ? t("Bạn đã chọn tài khoản khác. Hãy chọn đúng {0}.", [Cloud.user?.email || '']) : e.message || e) }); }
+  }
+  if (v === 'drop' && await confirmBox(t("Bỏ mục bị từ chối?"), t("<b>{0} thay đổi</b> sẽ bị xóa khỏi máy này và lấy lại bản trên máy chủ. Ảnh mới chưa gửi sẽ mất hẳn, không khôi phục được.", [i.blocked]), t("Bỏ thay đổi"), true)) {
+    try { toast(t("Đã bỏ {0} thay đổi", [await Cloud.discardBlocked(pid)])); } catch (e) { toast(t("Chưa bỏ được – cần có mạng để lấy lại bản trên máy chủ"), 4000); }
+  }
+}
+/** v2.17: đăng nhập tài khoản khác khi máy còn thay đổi chưa gửi của tài khoản cũ. true = bỏ thay đổi, dùng tài khoản mới */
+const askSwitch = async (old, n, cur) => !!(await confirmBox(t("Máy còn thay đổi chưa gửi"), t("Tài khoản <b>{0}</b> còn <b>{1} thay đổi</b> chưa gửi trên máy này. Dùng tài khoản <b>{2}</b> sẽ xóa hẳn các thay đổi đó. Bấm Hủy để quay lại đăng nhập {0}.", [esc(old), n, esc(cur)]), t("Xóa và dùng tài khoản mới"), true));
 /** keep in-memory objects in step with fields the sync layer wrote (number handed out, version uploaded…) */
 function patchMem(store, id, patch) {
   let o = null;
@@ -4985,6 +5025,6 @@ if ('launchQueue' in window) {
 }
 history.replaceState({ layer: 'home', n: 0 }, '');
 renderHome();
-Cloud.init({ raw: RAW, hooks: { onRemote, onChanges: ntQueue, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem, clean: cleanRec, onConflict: ntConflict } }).then(on => { if (on) { renderAcct(); renderHome(); } ntBadge(); });
+Cloud.init({ raw: RAW, hooks: { onRemote, onChanges: ntQueue, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem, clean: cleanRec, onConflict: ntConflict, askSwitch } }).then(on => { if (on) { renderAcct(); renderHome(); } ntBadge(); });
 renderInstallBox();
 setTimeout(() => (window.requestIdleCallback || (f => f()))(() => loadPdfLib().catch(() => {})), 4000);

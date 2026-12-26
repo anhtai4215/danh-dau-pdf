@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.15.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.17.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,20 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.17.1 – Tô xanh bước đã xong trong báo cáo
+- **Báo cáo PDF**, phụ lục chi tiết, điểm *Hiện trạng*: bước thi công **đã xong** in chữ **xanh lá**; bước *chưa làm* giữ màu cũ.
+- Bản này gồm đủ các thay đổi của bản 2.17.0 bên dưới. Báo cáo đã xuất trước đó không tự đổi màu, muốn có màu thì xuất lại.
+
+## Có gì mới trong bản 2.17.0 – Gửi dữ liệu ổn định khi mạng yếu
+- **Mạng yếu không còn kẹt:** ảnh và bản vẽ được gửi tới khi xong, không bị cắt sau 2 phút rồi gửi lại từ đầu. Mạng yếu thì gửi từng ảnh, mạng tốt thì tự tăng lên 3 ảnh cùng lúc. File đã lên máy chủ thì không gửi lại.
+- **Không mất ảnh, điểm chưa gửi:** khi máy chủ từ chối hoặc hết phiên đăng nhập, thay đổi vẫn nằm trên máy. Chỉ khi bạn tự bấm *Bỏ mục bị từ chối*, tự *Đăng xuất*, đổi sang tài khoản khác, hoặc bị gỡ khỏi dự án thì thay đổi chưa gửi mới bị xóa.
+- **Mở lại app là gửi tiếp ngay**, không phải đợi.
+- **Dòng trạng thái rõ hơn:** xanh lá = đã gửi hết; xanh dương = đang gửi (số còn lại giảm dần); cam = đang chờ hoặc mạng yếu; đỏ = cần xử lý. **Chạm vào dòng này** để xem còn bao nhiêu điểm, ảnh, bản vẽ; *Gửi ngay*; *Đăng nhập lại*.
+- **Dùng được app trong lúc gửi:** sửa lỗi lớp màu xám che màn hình khi đang đồng bộ.
+- **Giới hạn:** khi chuyển sang app khác hoặc tắt màn hình, điện thoại có thể tạm dừng việc gửi; mở lại app thì gửi tiếp.
+- **Cập nhật khi máy còn thay đổi chưa gửi:** cứ đóng hẳn app rồi mở lại, thay đổi được giữ nguyên. **Không** đăng xuất, gỡ app hay xóa dữ liệu trình duyệt.
+- Luật Firebase không đổi so với bản 2.16.0.
 
 ## Có gì mới trong bản 2.16.0 – Bảo mật và đồng bộ an toàn hơn
 Bản này không thêm nút mới; chủ yếu sửa lỗi bảo mật và lỗi mất dữ liệu khi nhiều người cùng sửa.
