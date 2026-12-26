@@ -72,6 +72,68 @@ function toRemote(store, r) {
   return null;
 }
 const strip = d => { const o = { ...d }; delete o.sv; delete o.deleted; delete o.deletedBy; return o; };
+/* ---------- v2.16: GỬI THEO TRƯỜNG (sửa lỗi L1 – người gửi sau ghi đè cả điểm) ----------
+   Mỗi bản ghi điểm / bản vẽ nhớ "bản gốc" = trạng thái trên máy chủ lần đồng bộ gần nhất, dưới dạng mã băm từng trường (_bh)
+   và nguyên giá trị các mảng ảnh / báo cáo (_ba). Khi gửi, chỉ các trường khác bản gốc được cập nhật (updateDoc), nên:
+   - 2 người sửa 2 trường khác nhau của cùng một điểm → giữ cả hai;
+   - bước thi công gửi theo từng bước (steps.<id>) → 2 người tick 2 bước khác nhau không đè nhau;
+   - ảnh / báo cáo thêm mới gửi bằng arrayUnion → 2 máy cùng thêm ảnh không mất ảnh của nhau;
+   - cùng sửa ĐÚNG một trường → người gửi sau thắng, máy người gửi sau có thông báo chuông "đã ghi đè" (onConflict).
+   Bản ghi chưa có bản gốc (dữ liệu từ bản cũ) → cập nhật mọi trường cấp 1, KHÔNG xóa các trường khác trên máy chủ (vd nhóm bản vẽ, đội). */
+const DEL = { __del: 1 };
+const ARR_KEYS = ['photoIds', 'reps'];
+const NEST = { markers: ['steps', 'extra'] };
+const META_K = new Set(['updated', 'eby', 'sv']);
+/** dữ liệu gửi lên → các trường phẳng (steps.<id>, extra.<khóa>) */
+function flat(store, d) {
+  const o = {}, nest = NEST[store] || [];
+  for (const k in d) {
+    const v = d[k]; if (v === undefined) continue;
+    if (nest.includes(k) && v && typeof v === 'object' && !Array.isArray(v)) { for (const s in v) if (v[s] !== undefined) o[k + '.' + s] = v[s]; }
+    else o[k] = v;
+  }
+  return o;
+}
+/** bản gốc của dữ liệu d: { bh: {trường: mã băm}, ba: {photoIds: [...], reps: [...]} } */
+function baseOf(store, d) {
+  const f = flat(store, d), bh = {}, ba = {};
+  for (const k in f) { bh[k] = hash(f[k]); if (ARR_KEYS.includes(k) && Array.isArray(f[k])) ba[k] = f[k]; }
+  return { _bh: bh, _ba: ba };
+}
+const sameArr = (a, b) => a.length === b.length && a.every((x, i) => stable(x) === stable(b[i]));
+/** các trường cần gửi (so với bản gốc); null = không có gì đổi. Không có bản gốc → mọi trường cấp 1 */
+function patchOf(store, data, rec) {
+  if (!rec._bh) return { ...data };
+  const cur = flat(store, data), bh = rec._bh, ba = rec._ba || {}, p = {};
+  for (const k in cur) {
+    if (hash(cur[k]) === bh[k]) continue;
+    if (ARR_KEYS.includes(k) && Array.isArray(cur[k]) && Array.isArray(ba[k])) {
+      const b = ba[k], bs = new Set(b.map(stable)), cs = new Set(cur[k].map(stable));
+      const add = cur[k].filter(x => !bs.has(stable(x))), rm = b.filter(x => !cs.has(stable(x)));
+      const keepOrder = sameArr(cur[k].filter(x => bs.has(stable(x))), b.filter(x => cs.has(stable(x))));
+      if (keepOrder && add.length && !rm.length && sameArr(cur[k].slice(0, cur[k].length - add.length), b)) { p[k] = { __au: add }; continue; }
+      if (keepOrder && rm.length && !add.length) { p[k] = { __ar: rm }; continue; }
+    }
+    p[k] = cur[k];
+  }
+  for (const k in bh) if (!(k in cur)) p[k] = DEL;
+  const real = Object.keys(p).filter(k => !META_K.has(k));
+  if (!real.length) return null;
+  if (data.eby) p.eby = data.eby; // luôn ghi người sửa (luật máy chủ kiểm eby = người đang đăng nhập)
+  return p;
+}
+/** trường máy khác vừa sửa mà máy này cũng đang sửa (chưa gửi) với giá trị khác → sẽ bị ghi đè */
+function clashes(store, remote, local) {
+  if (!local?._bh) return [];
+  const r = flat(store, strip(remote)), l = flat(store, toRemote(store, local)), bh = local._bh, out = [];
+  const hv = (o, k) => k in o ? hash(o[k]) : undefined;
+  for (const k of new Set([...Object.keys(r), ...Object.keys(l), ...Object.keys(bh)])) {
+    if (META_K.has(k) || k === 'by' || k === 'byName') continue;
+    const hr = hv(r, k), hl = hv(l, k);
+    if (hr !== bh[k] && hl !== bh[k] && hr !== hl) out.push(k);
+  }
+  return out;
+}
 function fromRemote(store, pid, id, d, local) {
   if (store === 'markers') { const r = { ...strip(d), id, projectId: pid }; r.photoIds = r.photoIds || []; r.extra = r.extra || {}; return r; }
   if (store === 'drawings') return { id, projectId: pid, name: d.name, pages: d.pages, created: d.created, updated: d.updated, by: d.by || '', grp: typeof d.grp === 'string' ? d.grp : '',
@@ -89,7 +151,7 @@ function fromRemote(store, pid, id, d, local) {
 const C = {
   enabled: false, A: null, user: null, H: {}, raw: null,
   pids: new Set(), roles: new Map(), watch: new Map(), caught: new Map(),
-  gone: new Set(), flushing: false, flushTimer: null, flushAt: 0, again: false, backoff: 0, lastErr: '', dlBusy: false, dlAgain: false, fg: 0, projUnsub: null, started: false, waiters: [],
+  gone: new Set(), skip: new Map(), flushing: false, flushTimer: null, flushAt: 0, again: false, backoff: 0, lastErr: '', dlBusy: false, dlAgain: false, fg: 0, projUnsub: null, started: false, waiters: [],
 };
 export const Cloud = {
   /** deps: { raw: {get, put, del, all, byIdx, delByIdx}, hooks: {onRemote, onChanges, onProjects, onGone, onStatus, toast} } */
@@ -130,6 +192,13 @@ export const Cloud = {
   canEditWorks: pid => !C.pids.has(pid) || C.roles.get(pid) === 'manager',
   async signIn() { if (!C.A) throw new Error(t("Chưa cài đặt máy chủ Firebase")); await C.A.signIn(); },
   async signOut() { await C.A?.signOut(); },
+  /** v2.16: gọi TRƯỚC khi app ghi điểm / bản vẽ của dự án nhóm: giữ bản gốc (_bh) – bản ghi từ bản cũ chưa có thì lấy bản trên máy nếu đang khớp máy chủ */
+  async prep(store, rec) {
+    if (!C.enabled || !rec || !(store === 'markers' || store === 'drawings') || !C.pids.has(rec.projectId)) return;
+    const old = await C.raw.get(store, rec.id); if (!old) return;
+    if (old._bh) { if (stable(rec._bh) !== stable(old._bh)) { rec._bh = old._bh; rec._ba = old._ba; } return; }
+    if (!rec._bh && old._sh && old._sh === hash(toRemote(store, old))) Object.assign(rec, baseOf(store, toRemote(store, old)));
+  },
   /** called by the app after every local write of a synced store */
   local(store, rec, op) {
     if (!C.enabled || !rec) return;
@@ -150,6 +219,15 @@ export const Cloud = {
   shareProject, deleteProject, setMember, members, listSnapshots, makeSnapshot: (pid) => makeSnapshot(pid, 'manual'), restoreSnapshot,
   fetchPdf: (id, pid) => fgPdf(id, pid), ensurePhotos, numberedMax,
   setCounters: (pid, cnt) => C.A.updateProject(pid, () => ({ cnt })),
+  /** v2.16 (L4): xin số báo cáo từ máy chủ (dự án nhóm, có mạng); null = không xin được (mất mạng…) → app dùng số trên máy */
+  async takeSeq(pid, local) {
+    if (!C.pids.has(pid) || !C.user || !navigator.onLine) return null;
+    try {
+      const n = await withTimeout(C.A.takeSeq(pid, local), 15e3, 'seq');
+      const p = await C.raw.get('projects', pid); if (p) await patchLocal('projects', pid, { seq: Math.max(p.seq || 1, n + 1) });
+      return n;
+    } catch (e) { console.warn('takeSeq', e); return null; }
+  },
   /** wait until pushes for a project are done (used before restoring) */
   async settle(pid, ms = 15000) { const end = Date.now() + ms; schedule(0); while (Date.now() < end) { if (!(await Cloud.pending(pid)) && !C.flushing) return true; await sleep(400); } return false; },
 };
@@ -183,6 +261,7 @@ async function onProjectDocs(changes) {
     const rec = { rp: {}, seq: 1, created: data.created || Date.now(), updated: data.updated || Date.now(), ...(local || {}), id, cloud: true, acct: me,
       role: data.roles[me], ownerEmail: data.ownerEmail, roles: data.roles, cnt: data.cnt || {}, reported: !!data.reported || !!local?.reported, snapAt: data.snapAt || 0 };
     if (!pendingP) Object.assign(rec, pick(data, SHARED_P));
+    C.H.clean?.('projects', rec); // v2.16
     rec.seq = Math.max(local?.seq || 1, data.seq || 1);
     rec._sh = hash(pick(rec, SHARED_P));
     await C.raw.put('projects', rec);
@@ -241,15 +320,25 @@ async function applyRemote(pid, coll, docs, fromServer) {
   const mine = docs.length > 3 ? new Set((await C.raw.all('outbox')).map(o => o.k)) : null; // v2.9: đọc hộp thư đi một lần cho cả loạt
   for (const { id, data } of docs) {
     maxSv = Math.max(maxSv, data.sv || 0);
-    if (mine ? mine.has(coll + '/' + id) : await C.raw.get('outbox', coll + '/' + id)) continue; // our own unsent change wins; it is sent next
+    if (mine ? mine.has(coll + '/' + id) : await C.raw.get('outbox', coll + '/' + id)) { // our own unsent change wins; it is sent next
+      // v2.16: nhớ lại để sau khi gửi xong thì tải bản đầy đủ từ máy chủ (vì chỉ gửi trường đã đổi); ghi nhận trường bị ghi đè
+      const k = coll + '/' + id, prev = C.skip.get(k) || { pid, fields: new Set(), actor: '' };
+      if (!data.deleted && coll === 'markers') { const loc = await C.raw.get(coll, id); clashes(coll, data, loc).forEach(f => prev.fields.add(f)); if (prev.fields.size) prev.actor = data.eby || data.by || prev.actor; }
+      C.skip.set(k, prev); continue;
+    }
     const local = await C.raw.get(coll, id);
     if (data.deleted) {
       if (local) { await C.raw.del(coll, id); if (coll === 'drawings') await C.raw.del('pdfs', id); dels.push(id); if (coll === 'markers') evs.push({ old: local, cur: null, actor: data.deletedBy || '', at: data.updated || Date.now() }); }
       continue;
     }
     const rec = fromRemote(coll, pid, id, data, local);
+    if (C.H.clean && C.H.clean(coll, rec) === false) { console.warn('bỏ bản ghi hỏng', coll, id); continue; } // v2.16: chặn dữ liệu độc / sai kiểu
     rec._sh = hash(toRemote(coll, rec));
-    if (local && hash(toRemote(coll, local)) === rec._sh && (coll !== 'photos' || local.rev === rec.rev)) { if (local._sh !== rec._sh) { local._sh = rec._sh; await C.raw.put(coll, local); } continue; }
+    if (coll !== 'photos') Object.assign(rec, baseOf(coll, toRemote(coll, rec))); // v2.16: bản gốc để lần sau chỉ gửi trường đã đổi
+    if (local && hash(toRemote(coll, local)) === rec._sh && (coll !== 'photos' || local.rev === rec.rev)) {
+      if (local._sh !== rec._sh || (coll !== 'photos' && stable(local._bh) !== stable(rec._bh))) { local._sh = rec._sh; if (coll !== 'photos') { local._bh = rec._bh; local._ba = rec._ba; } await C.raw.put(coll, local); }
+      continue;
+    }
     await C.raw.put(coll, rec); recs.push(rec);
     if (coll === 'markers') evs.push({ old: local || null, cur: rec, actor: data.eby || data.by || '', at: data.updated || Date.now() });
   }
@@ -305,7 +394,7 @@ async function flush() {
       console.warn('push', it.k, e); C.lastErr = e.message || String(e); retry = true; return false;
     };
     const one = async it => {
-      try { await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k); await ok(it); return false; }
+      try { await withTimeout(pushOne(it), it.store === 'drawings' ? 300e3 : it.store === 'photos' ? 120e3 : 30e3, it.k); await ok(it); if (!it.del && it.store !== 'projects') await afterPush(it.store, it.id, it.pid); return false; }
       catch (e) { return fail(it, e); }
     };
     let stop = false;
@@ -333,6 +422,14 @@ async function flush() {
   }
 }
 /** xóa mục khỏi hộp thư đi nếu không bị sửa thêm trong lúc gửi */
+/** v2.16: sau khi gửi xong một bản ghi: nếu trong lúc chờ gửi đã bỏ qua bản từ máy chủ → tải lại bản đầy đủ; báo trường đã ghi đè */
+async function afterPush(coll, id, pid) {
+  const k = coll + '/' + id, sk = C.skip.get(k); if (!sk) return;
+  if (await C.raw.get('outbox', k)) return; // vẫn còn thay đổi chưa gửi – để lần gửi sau
+  C.skip.delete(k);
+  if (sk.fields.size) { try { C.H.onConflict?.(pid, coll, id, [...sk.fields], sk.actor); } catch (e) { console.warn('conflict', e); } }
+  try { const d = await C.A.get(pid, coll, id); if (d) await applyRemote(pid, coll, [{ id, data: d }], false); } catch (e) { console.warn('refetch', e); }
+}
 async function done(it) { const now = await C.raw.get('outbox', it.k); if (now && now.ts === it.ts) await C.raw.del('outbox', it.k); }
 /** v2.9: gửi các điểm theo lô. Lỗi một lô (VD có điểm không đủ quyền) → gửi lại từng điểm để xử lý riêng. Trả về true nếu mất mạng. */
 async function pushMarkers(list, ok, fail, one) {
@@ -345,13 +442,19 @@ async function pushMarkers(list, ok, fail, one) {
       const rec = await C.raw.get('markers', it.id); if (!rec) { await ok(it); continue; }
       if (!rec.by) { rec.by = me.email; rec.byName = me.name; }
       const data = toRemote('markers', rec); data.eby = me.email;
-      (rec.n == null ? fresh : plain).push({ it, rec, data });
+      if (rec.n == null) { fresh.push({ it, rec, data }); continue; }
+      const patch = patchOf('markers', data, rec); // v2.16: chỉ gửi trường đã đổi
+      if (!patch) { await patchLocal('markers', it.id, { _sh: hash(data) }); await ok(it); await afterPush('markers', it.id, pid); continue; }
+      plain.push({ it, rec, data, patch });
     }
     for (let i = 0; i < plain.length; i += BATCH_N) {
       const part = plain.slice(i, i + BATCH_N);
       try {
-        await withTimeout(C.A.batch(pid, part.map(x => ({ coll: 'markers', id: x.it.id, data: x.data }))), 60e3, 'markers');
-        for (const x of part) { if (x.rec) await patchLocal('markers', x.it.id, { by: x.rec.by, byName: x.rec.byName, _sh: hash(x.data) }); await ok(x.it); }
+        await withTimeout(C.A.batch(pid, part.map(x => x.patch ? { coll: 'markers', id: x.it.id, upd: x.patch } : { coll: 'markers', id: x.it.id, data: x.data })), 60e3, 'markers');
+        for (const x of part) {
+          if (x.rec) await patchLocal('markers', x.it.id, { by: x.rec.by, byName: x.rec.byName, _sh: hash(x.data), ...baseOf('markers', x.data) });
+          await ok(x.it); if (x.rec) await afterPush('markers', x.it.id, pid);
+        }
       } catch (e) {
         if (isNet(e)) { await fail(part[0].it, e); return true; }
         for (const x of part) if (await one(x.it)) return true; // từng điểm một: điểm lỗi quyền được lấy lại bản máy chủ, điểm khác vẫn gửi
@@ -364,7 +467,7 @@ async function pushMarkers(list, ok, fail, one) {
         const recs = [];
         for (const x of part) {
           const n = ns[x.it.id];
-          await patchLocal('markers', x.it.id, { n, by: x.rec.by, byName: x.rec.byName, _sh: hash({ ...x.data, n }) });
+          await patchLocal('markers', x.it.id, { n, by: x.rec.by, byName: x.rec.byName, _sh: hash({ ...x.data, n }), ...baseOf('markers', { ...x.data, n }) });
           await ok(x.it); const r = await C.raw.get('markers', x.it.id); if (r) recs.push(r);
         }
         if (recs.length) C.H.onRemote?.(pid, 'markers', recs, [], true);
@@ -394,8 +497,9 @@ async function pushOne(it) {
     }
     if (!rec.by) rec.by = me.email;
     const data = toRemote('drawings', rec);
-    await C.A.set(pid, 'drawings', id, data);
-    return patchLocal('drawings', id, { _up: true, by: rec.by, _sh: hash(data) });
+    if (!rec._up) await C.A.set(pid, 'drawings', id, data); // bản vẽ mới
+    else { const patch = patchOf('drawings', data, rec); if (patch) await C.A.update(pid, 'drawings', id, patch, data); } // v2.16: chỉ gửi trường đã đổi (đổi tên không mất nhóm)
+    return patchLocal('drawings', id, { _up: true, by: rec.by, _sh: hash(data), ...baseOf('drawings', data) });
   }
   if (store === 'photos') {
     if (!rec.rev) { rec.rev = '1'; rec._have = '1'; }
@@ -417,13 +521,14 @@ async function pushOne(it) {
     data.eby = me.email;
     if (rec.n == null) {
       const n = await C.A.numberMarker(pid, id, data);
-      const patch = { n, by: rec.by, byName: rec.byName }; patch._sh = hash({ ...data, n });
+      const patch = { n, by: rec.by, byName: rec.byName, ...baseOf('markers', { ...data, n }) }; patch._sh = hash({ ...data, n });
       await patchLocal('markers', id, patch);
       C.H.onRemote?.(pid, 'markers', [await C.raw.get('markers', id)], [], true);
       return;
     }
-    await C.A.set(pid, 'markers', id, data);
-    return patchLocal('markers', id, { by: rec.by, byName: rec.byName, _sh: hash(data) });
+    const patch = patchOf('markers', data, rec); // v2.16
+    if (patch) await C.A.update(pid, 'markers', id, patch, data);
+    return patchLocal('markers', id, { by: rec.by, byName: rec.byName, _sh: hash(data), ...baseOf('markers', data) });
   }
 }
 async function pushProject(pid) {
@@ -559,8 +664,13 @@ async function shareProject(pid, onStep) {
   const dws = await C.raw.byIdx('drawings', 'projectId', pid), mks = await C.raw.byIdx('markers', 'projectId', pid), phs = await C.raw.byIdx('photos', 'projectId', pid);
   const cnt = {}; mks.forEach(m => { cnt[m.cat] = Math.max(cnt[m.cat] || 0, m.n || 0); });
   const now = Date.now();
-  await C.A.createProject(pid, { ...pick(p, SHARED_P), seq: p.seq || 1, ownerEmail: me.email, roles: { [me.email]: 'manager' }, members: [me.email],
-    cnt, reported: false, snapAt: 0, created: p.created || now, updated: now });
+  try {
+    await C.A.createProject(pid, { ...pick(p, SHARED_P), seq: p.seq || 1, ownerEmail: me.email, roles: { [me.email]: 'manager' }, members: [me.email],
+      cnt, reported: false, snapAt: 0, created: p.created || now, updated: now });
+  } catch (e) { // v2.16 (B1): chỉ email trong danh sách được phép mới tạo được dự án nhóm
+    if (isPerm(e)) throw Object.assign(new Error(t("Tài khoản {0} chưa được phép tạo dự án nhóm. Nhờ người quản trị app thêm email này vào danh sách được tạo dự án (Firebase → Firestore → config/creators).", [me.email])), { code: e.code });
+    throw e;
+  }
   for (const m of mks) if (!m.by) { m.by = me.email; m.byName = me.name; await C.raw.put('markers', m); }
   for (const ph of phs) if (!ph.rev) { ph.rev = '1'; ph._have = '1'; await C.raw.put('photos', ph); }
   Object.assign(p, { cloud: true, acct: me.email, role: 'manager', ownerEmail: me.email, roles: { [me.email]: 'manager' }, cnt, _sh: hash(pick(p, SHARED_P)) });
@@ -696,6 +806,8 @@ async function firebaseAdapter(cfg) {
   const out = s => { const d = s.data(); if (d) d.sv = ms(d.sv); return d; };
   const pref = pid => F.doc(db, 'projects', pid);
   const dref = (pid, c, id) => F.doc(db, 'projects', pid, c, id);
+  /** v2.16: bản vá theo trường → giá trị Firestore (xóa trường, thêm/bớt phần tử mảng) */
+  const conv = p => { const o = {}; for (const k in p) { const v = p[k]; o[k] = v === DEL ? F.deleteField() : v && v.__au ? F.arrayUnion(...v.__au) : v && v.__ar ? F.arrayRemove(...v.__ar) : v; } return o; };
   try { await F.getRedirectResult(auth); } catch (e) { console.warn('redirect', e); }
   return {
     onAuth: cb => F.onAuthStateChanged(auth, u => cb(u && u.email ? { uid: u.uid, email: u.email.toLowerCase(), name: u.displayName || u.email.split('@')[0] } : null)),
@@ -727,6 +839,11 @@ async function firebaseAdapter(cfg) {
     get: wrap(async (pid, coll, id) => { const s = await F.getDocFromServer(coll ? dref(pid, coll, id) : pref(pid)); return s.exists() ? out(s) : null; }),
     list: wrap(async (pid, coll) => (await F.getDocs(F.collection(db, 'projects', pid, coll))).docs.map(d => ({ id: d.id, data: out(d) }))),
     set: wrap((pid, coll, id, data) => F.setDoc(dref(pid, coll, id), { ...data, sv: F.serverTimestamp() })),
+    /** v2.16: cập nhật theo trường; tài liệu chưa có trên máy chủ → ghi cả bản (full) */
+    update: wrap(async (pid, coll, id, patch, full) => {
+      try { await F.updateDoc(dref(pid, coll, id), { ...conv(patch), sv: F.serverTimestamp() }); }
+      catch (e) { if (String(e?.code || '').replace(/^firestore\//, '') === 'not-found' && full) await F.setDoc(dref(pid, coll, id), { ...full, sv: F.serverTimestamp() }); else throw e; }
+    }),
     del: wrap((pid, coll, id) => F.deleteDoc(dref(pid, coll, id))),
     createProject: wrap((pid, data) => F.setDoc(pref(pid), { ...data, sv: F.serverTimestamp() })),
     updateProject: wrap((pid, fn) => F.runTransaction(db, async tx => {
@@ -735,8 +852,17 @@ async function firebaseAdapter(cfg) {
       if (patch) tx.update(pref(pid), { ...patch, sv: F.serverTimestamp() });
       return { data: { ...cur, ...(patch || {}) }, changed: !!patch };
     })),
+    /** v2.16 (L4): cấp số báo cáo trên máy chủ – trả về số được dùng, máy chủ tăng lên số kế tiếp */
+    takeSeq: wrap((pid, local) => F.runTransaction(db, async tx => {
+      const s = await tx.get(pref(pid)); const n = Math.max(s.data()?.seq || 1, local || 1);
+      tx.update(pref(pid), { seq: n + 1, updated: Date.now(), sv: F.serverTimestamp() });
+      return n;
+    })),
     numberMarker: wrap((pid, mid, data) => F.runTransaction(db, async tx => {
       const s = await tx.get(pref(pid)); const cnt = { ...(s.data()?.cnt || {}) };
+      // v2.16 (L3): lần gửi trước đã ghi xong nhưng mất phản hồi → điểm đã có số trên máy chủ: dùng lại, không cấp số mới
+      const ex = await tx.get(dref(pid, 'markers', mid)), ed = ex.exists() ? ex.data() : null;
+      if (ed && !ed.deleted && Number.isInteger(ed.n) && ed.cat === data.cat) return ed.n;
       const n = (cnt[data.cat] || 0) + 1; cnt[data.cat] = n;
       tx.update(pref(pid), { cnt });
       tx.set(dref(pid, 'markers', mid), { ...data, n, sv: F.serverTimestamp() });
@@ -745,19 +871,24 @@ async function firebaseAdapter(cfg) {
     /** v2.9: cấp số cho nhiều điểm mới trong MỘT giao dịch (trước đây mỗi điểm một giao dịch) → { id: n } */
     numberMarkers: wrap((pid, list) => F.runTransaction(db, async tx => {
       const s = await tx.get(pref(pid)); const cnt = { ...(s.data()?.cnt || {}) }, out = {};
-      for (const { id, data } of list) { const n = (cnt[data.cat] || 0) + 1; cnt[data.cat] = n; out[id] = n; }
-      tx.update(pref(pid), { cnt });
-      for (const { id, data } of list) tx.set(dref(pid, 'markers', id), { ...data, n: out[id], sv: F.serverTimestamp() });
+      const exs = await Promise.all(list.map(({ id }) => tx.get(dref(pid, 'markers', id)))); // v2.16 (L3): điểm đã có số thì giữ số cũ
+      const todo = [];
+      list.forEach(({ id, data }, i) => { const ed = exs[i].exists() ? exs[i].data() : null; if (ed && !ed.deleted && Number.isInteger(ed.n) && ed.cat === data.cat) out[id] = ed.n; else todo.push({ id, data }); });
+      for (const { id, data } of todo) { const n = (cnt[data.cat] || 0) + 1; cnt[data.cat] = n; out[id] = n; }
+      if (todo.length) tx.update(pref(pid), { cnt });
+      for (const { id, data } of todo) tx.set(dref(pid, 'markers', id), { ...data, n: out[id], sv: F.serverTimestamp() });
       return out;
     })),
     batch: wrap(async (pid, ops) => {
       for (let i = 0; i < ops.length; i += 400) {
         const b = F.writeBatch(db);
-        ops.slice(i, i + 400).forEach(o => b.set(dref(pid, o.coll, o.id), { ...o.data, sv: F.serverTimestamp() }));
+        ops.slice(i, i + 400).forEach(o => o.upd ? b.update(dref(pid, o.coll, o.id), { ...conv(o.upd), sv: F.serverTimestamp() }) : b.set(dref(pid, o.coll, o.id), { ...o.data, sv: F.serverTimestamp() }));
         await b.commit();
       }
     }),
-    put: wrap((path, blob) => F.uploadBytes(F.ref(st, path), blob, { contentType: blob.type || 'application/octet-stream' })),
+    // v2.16: kiểu file theo đuôi (luật Storage kiểm kiểu file) + ghi người tải lên (customMetadata.by) để chỉ người đó được ghi lại đúng file của mình
+    put: wrap((path, blob) => F.uploadBytes(F.ref(st, path), blob, { contentType: /\.pdf$/.test(path) ? 'application/pdf' : /\.jpg$/.test(path) ? 'image/jpeg' : (blob.type || 'application/octet-stream'),
+      customMetadata: { by: auth.currentUser?.email?.toLowerCase() || '' } })),
     fetch: wrap(path => F.getBlob(F.ref(st, path))),
     remove: wrap(async path => { try { await F.deleteObject(F.ref(st, path)); } catch (e) { if (e.code !== 'storage/object-not-found') throw e; } }),
   };

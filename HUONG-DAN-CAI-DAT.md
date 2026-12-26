@@ -122,6 +122,16 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
 
+## Có gì mới trong bản 2.16.0 – Bảo mật và đồng bộ an toàn hơn
+Bản này không thêm nút mới; chủ yếu sửa lỗi bảo mật và lỗi mất dữ liệu khi nhiều người cùng sửa.
+- **Lọc dữ liệu nhận về:** dữ liệu từ máy chủ và từ file sao lưu .pmk được kiểm tra trước khi hiện (mã, loại, trạng thái, số trang, màu đội, logo…). Chặn kiểu chèn mã độc vào tên/ghi chú để chạy trên máy người khác.
+- **Khóa trang chặt hơn:** trang chỉ chạy mã của chính app và Firebase/Google (CSP); trình đọc PDF tắt chế độ chạy mã nhúng trong file.
+- **Không còn ghi đè cả điểm:** khi sửa, app chỉ gửi đúng ô đã đổi. Hai người sửa hai ô khác nhau của cùng một điểm thì giữ cả hai. Tick bước được gộp theo từng bước, đổi đội/nhóm không bị máy khác xóa mất.
+- **Báo khi cùng sửa một ô:** nếu bạn và người khác cùng sửa đúng một ô, bản gửi sau được giữ, chuông thông báo hiện dòng cam "Bạn và người này cùng sửa điểm…" để hai bên biết mà kiểm lại.
+- **Mã điểm và số báo cáo không trùng:** mã điểm (VM-01…) và số báo cáo của dự án nhóm được máy chủ cấp. Khi mất mạng, số báo cáo lấy theo máy và app nhắc có thể trùng.
+- Tạo dự án nhóm mới: sau khi người quản trị dán luật Firebase mới, chỉ email có trong danh sách được phép mới tạo được (xem HUONG-DAN-LUAT-FIREBASE.md).
+- Lưu ý: máy còn ở bản cũ vẫn gửi cả điểm như trước, nên cả nhóm cần cập nhật lên 2.16.0.
+
 ## Có gì mới trong bản 2.15.0 – Nhóm bản vẽ
 - Màn hình dự án, cạnh chữ **Bản vẽ** có nút **Nhóm**: thêm nhóm (VD *Tầng 1*, *Block A*, *Cửa nhôm kính*), đổi tên, đổi thứ tự bằng nút ↑ ↓, xóa nhóm. Xóa nhóm **không xóa bản vẽ**: bản vẽ của nhóm đó về mục *Chưa phân nhóm*.
 - Mỗi bản vẽ thuộc **một** nhóm. Danh sách bản vẽ gom theo nhóm, mỗi nhóm có dòng tiêu đề (số bản vẽ, số điểm, số điểm chưa xong); chạm tiêu đề để **thu gọn / mở** – máy nhớ nhóm nào đang thu gọn. Bản vẽ chưa có nhóm nằm ở mục *Chưa phân nhóm* cuối danh sách.

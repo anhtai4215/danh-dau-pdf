@@ -988,7 +988,12 @@ const D = { en: {
 "Thêm bản vẽ vào nhóm": "Add drawing to group",
 "Thêm bản vẽ": "Add drawing",
 "Nhóm bản vẽ (chọn nhiều)": "Drawing group (multi-select)",
-"Nhóm…": "Group…"
+"Nhóm…": "Group…",
+"Bước thi công": "Work steps",
+"Nội dung khác": "Other content",
+"Bạn và người này cùng sửa điểm. Bản của bạn được giữ, thay cho bản của họ ở: {0}": "You and this person edited the item at the same time. Your version was kept and replaced theirs in: {0}",
+"Đang mất mạng: số báo cáo lấy theo máy này, có thể trùng nếu người khác cũng vừa xuất báo cáo.": "Offline: the report number comes from this device and may duplicate one someone else just exported.",
+"Tài khoản {0} chưa được phép tạo dự án nhóm. Nhờ người quản trị app thêm email này vào danh sách được tạo dự án (Firebase → Firestore → config/creators).": "The account {0} is not allowed to create team projects yet. Ask the app administrator to add this email to the list of project creators (Firebase → Firestore → config/creators)."
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -1977,7 +1982,12 @@ const D = { en: {
 "Thêm bản vẽ vào nhóm": "将图纸添加到分组",
 "Thêm bản vẽ": "添加图纸",
 "Nhóm bản vẽ (chọn nhiều)": "图纸分组（可多选）",
-"Nhóm…": "分组…"
+"Nhóm…": "分组…",
+"Bước thi công": "施工步骤",
+"Nội dung khác": "其他内容",
+"Bạn và người này cùng sửa điểm. Bản của bạn được giữ, thay cho bản của họ ở: {0}": "您与此人同时修改了该条目。已保留您的版本，替换了对方在以下内容的修改：{0}",
+"Đang mất mạng: số báo cáo lấy theo máy này, có thể trùng nếu người khác cũng vừa xuất báo cáo.": "当前离线：报告编号取自本机，如他人同时导出报告，编号可能重复。",
+"Tài khoản {0} chưa được phép tạo dự án nhóm. Nhờ người quản trị app thêm email này vào danh sách được tạo dự án (Firebase → Firestore → config/creators).": "账户 {0} 尚无权创建团队项目。请联系应用管理员将此邮箱加入可创建项目名单（Firebase → Firestore → config/creators）。"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

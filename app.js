@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.15.0';
+const APP_VERSION = '2.16.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -155,6 +155,90 @@ function mapStatus(oldSt, newCat) {
   return open[Math.min(i, open.length - 1)];
 }
 const KINDS = { point: 'Điểm', rect: 'Vùng', cloud: 'Vùng mây', arrow: 'Mũi tên', tick: 'Dấu tick' };
+/* ---------- v2.16: CHUẨN HÓA DỮ LIỆU NHẬN VỀ (chặn mã độc XSS + dữ liệu sai làm vỡ màn hình) ----------
+   Dữ liệu từ máy chủ (máy khác gửi lên) và từ file sao lưu .pmk KHÔNG được tin: một máy đã bị sửa có thể gửi số trang là đoạn HTML,
+   mã điểm chứa dấu ", màu đội chứa mã… Mọi bản ghi đi qua các hàm dưới đây trước khi lưu vào máy / hiện lên màn hình:
+   - mã (id) chỉ gồm chữ, số, '_' '-' (tối đa 64 ký tự) – sai thì BỎ bản ghi;
+   - số trang, số thứ tự, tọa độ phải là số; loại / kiểu / trạng thái phải nằm trong danh sách; ngày dạng YYYY-MM-DD;
+   - chữ (tiêu đề, ghi chú…) giữ nguyên nhưng ép về kiểu chuỗi (vẫn được esc() khi hiện);
+   - màu đội phải đúng dạng #rrggbb, sai thì dùng màu xám. */
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/, HEX_COL = /^#[0-9a-fA-F]{6}$/, ISO_D = /^\d{4}-\d{2}-\d{2}$/;
+const okId = v => typeof v === 'string' && SAFE_ID.test(v);
+const cStr = (v, max = 20000) => typeof v === 'string' ? (v.length > max ? v.slice(0, max) : v) : typeof v === 'number' && isFinite(v) ? String(v) : '';
+const cNum = (v, def = 0) => typeof v === 'number' && isFinite(v) ? v : def;
+const cInt = (v, def = null) => Number.isInteger(v) ? v : def;
+const cDate = v => typeof v === 'string' && ISO_D.test(v) ? v : '';
+const cObj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+const cIdOr = (v, def = '') => okId(v) ? v : def;
+/** điểm: sửa tại chỗ; trả về false nếu phải bỏ (mã hỏng) */
+function cleanMark(m) {
+  if (!cObj(m) || !okId(m.id)) return false;
+  m.drawingId = cIdOr(m.drawingId);
+  if (!CATS[m.cat]) m.cat = 'GC';
+  if (!KINDS[m.kind]) m.kind = 'point';
+  if (typeof m.status !== 'string' || !ST[m.status]) m.status = flowOf(m.cat)[0];
+  m.page = Math.max(1, cInt(m.page, 1));
+  m.n = cInt(m.n, null);
+  m.x = cNum(m.x); m.y = cNum(m.y);
+  for (const k of ['x2', 'y2']) m[k] = m[k] == null ? null : cNum(m[k], null);
+  for (const k of ['title', 'note', 'owner', 'by', 'byName', 'eby']) if (m[k] != null) m[k] = cStr(m[k]);
+  m.due = cDate(m.due);
+  for (const k of ['created', 'updated']) if (m[k] != null) m[k] = cNum(m[k]);
+  m.photoIds = Array.isArray(m.photoIds) ? m.photoIds.filter(okId) : [];
+  const ex = cObj(m.extra) || {}; m.extra = {};
+  for (const k in ex) if (okId(k)) m.extra[k] = cStr(ex[k]);
+  if (m.work != null) m.work = cIdOr(m.work);
+  if (m.team != null) m.team = cIdOr(m.team);
+  if (m.steps != null) {
+    const st = cObj(m.steps) || {}; m.steps = {};
+    for (const k in st) {
+      const d = cObj(st[k]); if (!okId(k) || !d) continue;
+      const o = { d: cDate(d.d), by: cStr(d.by, 320), name: cStr(d.name, 200) };
+      if (d.team != null) o.team = cIdOr(d.team);
+      if (d.at != null) o.at = cNum(d.at);
+      m.steps[k] = o;
+    }
+  }
+  if (m.reps != null) m.reps = (Array.isArray(m.reps) ? m.reps : []).filter(r => cObj(r) && okId(r.id)).map(r => ({
+    id: r.id, no: typeof r.no === 'number' && isFinite(r.no) ? r.no : cStr(r.no, 100), t: cStr(r.t, 500), d: cDate(r.d), at: cNum(r.at), by: cStr(r.by, 320), bn: cStr(r.bn, 200) }));
+  return true;
+}
+/** bản vẽ */
+function cleanDwg(d) {
+  if (!cObj(d) || !okId(d.id)) return false;
+  d.name = cStr(d.name, 500); d.pages = Math.max(1, cInt(d.pages, 1)); d.grp = cIdOr(d.grp); d.by = cStr(d.by, 320);
+  for (const k of ['created', 'updated']) d[k] = cNum(d[k]);
+  if (d.lastPage != null) d.lastPage = Math.max(1, cInt(d.lastPage, 1));
+  return true;
+}
+/** ảnh */
+function cleanPhoto(p) {
+  if (!cObj(p) || !okId(p.id)) return false;
+  p.markerId = cIdOr(p.markerId); p.w = cNum(p.w); p.h = cNum(p.h); p.name = cStr(p.name, 500); p.cap = cStr(p.cap, 2000); p.by = cStr(p.by, 320);
+  p.created = cNum(p.created);
+  if (p.rev != null) p.rev = /^[0-9a-z]{1,20}$/.test(String(p.rev)) ? String(p.rev) : '1';
+  return true;
+}
+/** dự án: danh sách công tác, đội, nhóm bản vẽ (chỉ Quản lý sửa nhưng vẫn kiểm – dự án có thể có nhiều Quản lý) */
+function cleanProject(p) {
+  if (!cObj(p)) return p;
+  for (const k of ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix']) if (p[k] != null) p[k] = cStr(p[k], 2000);
+  if (p.logo != null && !(typeof p.logo === 'string' && /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]*$/.test(p.logo))) p.logo = '';
+  if (p.works != null) p.works = (Array.isArray(p.works) ? p.works : []).filter(w => cObj(w) && okId(w.id)).map(w => ({ ...w, name: cStr(w.name, 300), off: !!w.off,
+    steps: (Array.isArray(w.steps) ? w.steps : []).filter(s => cObj(s) && okId(s.id)).map(s => ({ ...s, name: cStr(s.name, 300) })) }));
+  if (p.teams != null) p.teams = (Array.isArray(p.teams) ? p.teams : []).filter(x => cObj(x) && okId(x.id)).map(x => ({ ...x, name: cStr(x.name, 200),
+    color: typeof x.color === 'string' && HEX_COL.test(x.color) ? x.color : NOTEAM_COL, off: !!x.off }));
+  if (p.groups != null) p.groups = (Array.isArray(p.groups) ? p.groups : []).filter(g => cObj(g) && okId(g.id)).map(g => ({ ...g, name: cStr(g.name, 300) }));
+  return p;
+}
+/** dùng chung cho sync.js (hook clean) và nhập .pmk */
+function cleanRec(store, r) {
+  if (store === 'markers') return cleanMark(r);
+  if (store === 'drawings') return cleanDwg(r);
+  if (store === 'photos') return cleanPhoto(r);
+  if (store === 'projects') { cleanProject(r); return true; }
+  return true;
+}
 /* v2.7: dấu tick ✓ – lưu như một khung (x,y)–(x2,y2); nét tick vẽ trong khung, to/nhỏ theo khung (khớp ô bảng trên bản vẽ) */
 const tickPts = poly => { const [x0, y0] = poly[0], w = poly[2][0] - x0, h = poly[2][1] - y0; return [[x0 + 0.12 * w, y0 + 0.55 * h], [x0 + 0.40 * w, y0 + 0.84 * h], [x0 + 0.90 * w, y0 + 0.14 * h]]; };
 const tickD = poly => 'M ' + tickPts(poly).map(q => q[0].toFixed(2) + ' ' + q[1].toFixed(2)).join(' L ');
@@ -309,6 +393,7 @@ const DB = {
   put: async (s, v) => {
     if (SYNCED.has(s) && Cloud.isGone(s === 'projects' ? v.id : v.projectId)) return;
     const old = s === 'markers' && ntWatch(v.projectId) ? (await RAW.get(s, v.id)) || null : undefined; // v2.10: bản cũ để so sánh, tạo thông báo
+    if (s === 'markers' || s === 'drawings') await Cloud.prep(s, v); // v2.16: giữ bản gốc để chỉ gửi trường đã đổi
     const r = await RAW.put(s, v); if (SYNCED.has(s)) Cloud.local(s, v, 'put');
     if (old !== undefined) ntLocal(v.projectId, old, v);
     return r;
@@ -667,10 +752,10 @@ async function openProject(pid) {
   busy(t("Đang mở dự án…"));
   try {
     const p = await DB.get('projects', pid); if (!p) throw new Error(t("Không tìm thấy dự án"));
-    S.project = p;
-    S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created); sortDrawings();
-    S.markers = await DB.byIdx('markers', 'projectId', pid);
-    S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
+    S.project = cleanProject(p);
+    S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).filter(cleanDwg).sort((a, b) => a.created - b.created); sortDrawings();
+    S.markers = (await DB.byIdx('markers', 'projectId', pid)).filter(cleanMark); // v2.16: dữ liệu cũ đã lưu trên máy cũng được kiểm lại
+    S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).filter(cleanPhoto).map(ph => [ph.id, ph]));
     S.filter = emptyFilter(); S.sel = null;
     showScreen('project');
     if (!hasLayer('project')) pushLayer('project', closeProject);
@@ -1256,7 +1341,7 @@ async function copyDrawings({ srcPid, dids, dstPid, marks, photos, reset, dup })
   for (const [i, d] of srcD.entries()) {
     busy(t("Đang sao chép bản vẽ {0}/{1}…", [i + 1, srcD.length]));
     let thumb = d.thumb;
-    if (!thumb) { const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await pdfs.get(d.id).arrayBuffer()) }).promise; thumb = await renderPdfThumb(doc); doc.destroy(); }
+    if (!thumb) { const doc = await pdfjsLib.getDocument({ isEvalSupported: false, data: new Uint8Array(await pdfs.get(d.id).arrayBuffer()) }).promise; thumb = await renderPdfThumb(doc); doc.destroy(); }
     const nd = { id: uid(), projectId: dstPid, name: uniq(dup ? d.name + t(" (bản sao)") : d.name), pages: d.pages, thumb, lastPage: 1, created: now++, updated: now, grp: mapGrp(d.grp) };
     await DB.put('pdfs', { id: nd.id, blob: pdfs.get(d.id) });
     await DB.put('drawings', nd); out.dws++;
@@ -1328,7 +1413,7 @@ async function addDrawings(files) {
     busy(t("Đang thêm bản vẽ {0}/{1}…", [i + 1, files.length]));
     try {
       const buf = await file.arrayBuffer();
-      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+      const doc = await pdfjsLib.getDocument({ isEvalSupported: false, data: new Uint8Array(buf.slice(0)) }).promise;
       const thumb = await renderPdfThumb(doc);
       const id = uid(), now = Date.now() + i;
       await DB.put('pdfs', { id, blob: new Blob([buf], { type: 'application/pdf' }) });
@@ -1364,7 +1449,7 @@ async function openDrawing(did, page) {
     if (!d || !rec) throw new Error(t("Không tìm thấy dữ liệu bản vẽ"));
     if (S.doc && S.drawing?.id !== did) { try { S.doc.destroy(); } catch {} S.doc = null; }
     S.drawing = d; S.pdfBlob = rec.blob;
-    if (!S.doc) S.doc = await pdfjsLib.getDocument({ data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise;
+    if (!S.doc) S.doc = await pdfjsLib.getDocument({ isEvalSupported: false, data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise;
     S.addMode = false; S.moveId = null; S.cur = null; S.quick = null; $('#btnQuick').classList.remove('on');
     $('#vTitle').textContent = d.name; $('#vSub').textContent = S.project.name;
     $('#btnThumbs').classList.toggle('on', S.showThumbs);
@@ -2838,7 +2923,7 @@ function renderList() {
     else if (sk === 'code' && m.cat !== lastCat) { lastCat = m.cat; const n = ms.filter(x => x.cat === m.cat).length; box.insertAdjacentHTML('beforeend', `<div class="lp-page">${esc(t(CATS[m.cat].name))} (${n})</div>`); }
     const st = stOf(m), ph = m.photoIds.length ? S.photos.get(m.photoIds[0]) : null;
     const b = document.createElement('button'); b.className = 'lp-item';
-    b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, nLabel(m), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), t("tr.{0}", [m.page]), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
+    b.innerHTML = t("<svg class=\"ic\" viewBox=\"-18 -18 36 36\">{0}</svg>\n      <div class=\"body\"><div class=\"t {1}\"><span class=\"code\" style=\"background:{2}\">{3}</span>{4}</div>\n      {5}\n      <div class=\"m\">{6} · {7} · {8} · {9} ảnh{10}{11}</div></div>\n      {12}", [symbolInner(m.cat, st.color, nLabel(m), 13), m.title ? '' : 'empty-t', st.color, esc(markCode(m)), esc(m.title || t("(chưa có tiêu đề)")), m.note ? `<div class="d">${esc(m.note)}</div>` : '', t(st.label), t(KINDS[m.kind]), esc(t("tr.{0}", [m.page])), m.photoIds.length, m.owner ? ' · ' + esc(m.owner) : '', m.due ? t(" · <span class=\"due-txt {0}\">Hạn {1}{2}</span>", [isOverdue(m) ? 'over' : '', fmtISO(m.due), isOverdue(m) ? t(" (quá hạn)") : '']) : '', ph ? `<div class="ph" style="background-image:url('${blobURL('t' + ph.id, ph.thumb)}')"></div>` : '']);
     { const wp = workProg(m); if (wp) b.querySelector('.m').insertAdjacentHTML('afterbegin', `<span class="wk">${esc(wp.w.name)} ${wp.done}/${wp.total}</span> · `); }
     if (m.cat === WORK_CAT && teamsOf(S.project).length) b.querySelector('.m').insertAdjacentHTML('afterbegin', teamPill(markTeam(m)) + (hasOther(m) ? ` <span class="tm-oth">${esc(t("+đội khác"))}</span>` : '') + ' · ');
     if (LS.proj) b.querySelector('.m').insertAdjacentHTML('afterbegin', `<span class="dw">${esc(dwgName(m.drawingId))}</span> · `);
@@ -3194,7 +3279,7 @@ async function cropWorker() {
           let rec = await DB.get('pdfs', did);
           if (!rec?.blob && Cloud.isCloud(pid)) rec = { blob: await Cloud.fetchPdf(did, pid) };
           if (!rec?.blob) throw new Error(t("Chưa có bản vẽ trên máy"));
-          doc = await pdfjsLib.getDocument({ data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise; docs.set(did, doc);
+          doc = await pdfjsLib.getDocument({ isEvalSupported: false, data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise; docs.set(did, doc);
         }
         const page = await doc.getPage(clamp(pg, 1, doc.numPages)), vp1 = page.getViewport({ scale: 1 });
         const k = Math.min(2400 / Math.max(vp1.width, vp1.height), Math.sqrt(5e6 / (vp1.width * vp1.height)));
@@ -3528,9 +3613,17 @@ $('#rpGo').onclick = async () => {
     dwgs: S.drawings.filter(d => RP.dwgs.includes(d.id)), marks: ms, project: p, lang: rpLang(), mark: rpMarkOn() && rpCanMark(p.id),
     team: !$('#rpTeamRow').hidden && $('#rpTeam').checked };
   if (Cloud.isCloud(p.id) && !await teamReady(ms, cfg.dwgs)) return;
+  // v2.16 (L4): dự án nhóm dùng số tự động → xin số từ máy chủ (không trùng khi 2 người cùng xuất); mất mạng thì dùng số trên máy và báo
+  let took = false;
+  if (Cloud.isCloud(p.id) && cfg.no && cfg.no === RP.autoNo) {
+    const n = await Cloud.takeSeq(p.id, p.seq || 1);
+    if (n != null) { took = true; cfg.no = (p.prefix || '') + pad2(n); $('#rpNo').value = cfg.no; }
+    else toast(t("Đang mất mạng: số báo cáo lấy theo máy này, có thể trùng nếu người khác cũng vừa xuất báo cáo."));
+  }
   const ok = await buildReport(cfg);
   if (ok && Cloud.isCloud(p.id) && !p.reported) { p.reported = true; await DB.put('projects', p); }
-  if (ok && cfg.no && cfg.no === RP.autoNo) { p.seq = (p.seq || 1) + 1; await DB.put('projects', p); RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
+  if (took) { RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
+  else if (ok && cfg.no && cfg.no === RP.autoNo) { p.seq = (p.seq || 1) + 1; await DB.put('projects', p); RP.autoNo = rpAutoNo(); $('#rpNo').value = RP.autoNo; renderProject(); }
 };
 window.__pm = { S, DB, ntQueue, zoomAt: (...a) => zoomAt(...a), fitView: () => fitView(), renderMarks: () => renderMarks(), passFilter: m => passFilter(m), ntDiff: (...a) => ntDiff(...a), ntLines: n => ntLines(n) }; // ntQueue: v2.10; còn lại: v2.13, cho test
 
@@ -3577,7 +3670,7 @@ async function buildReport0(cfg, AL) {
   const docs = new Map();
   const getDoc = async did => {
     if (S.doc && S.drawing?.id === did) return S.doc;
-    if (!docs.has(did)) { const rec = await DB.get('pdfs', did); docs.set(did, await pdfjsLib.getDocument({ data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise); }
+    if (!docs.has(did)) { const rec = await DB.get('pdfs', did); docs.set(did, await pdfjsLib.getDocument({ isEvalSupported: false, data: new Uint8Array(await rec.blob.arrayBuffer()) }).promise); }
     return docs.get(did);
   };
   try {
@@ -4124,6 +4217,19 @@ async function ntProcess(pid, evs, remote) {
   for (const n of put.values()) await RAW.put('notifs', n);
   if (put.size || del.size) ntBadgeSoon();
 }
+/* v2.16: hai người cùng sửa ĐÚNG một trường của một điểm → người gửi sau thắng; máy người gửi sau ghi thông báo "đã ghi đè" */
+const NT_FIELD = { title: "Tiêu đề", note: "Ghi chú", status: "Trạng thái", owner: "Phụ trách", due: "Hạn xử lý", team: "Đội phụ trách", work: "Công tác",
+  x: "Vị trí", y: "Vị trí", x2: "Vị trí", y2: "Vị trí", page: "Vị trí", cat: "Loại", kind: "Kiểu", photoIds: "Ảnh", reps: "Báo cáo", steps: "Bước thi công", extra: "Nội dung khác" };
+const ntFieldLabel = k => NT_FIELD[k] || NT_FIELD[k.split('.')[0]] || "Nội dung khác";
+function ntConflict(pid, coll, id, fields, actor) {
+  if (coll !== 'markers' || !ntWatch(pid)) return;
+  const labels = [...new Set(fields.map(ntFieldLabel))];
+  NT.q = NT.q.then(async () => {
+    const m = await RAW.get('markers', id); if (!m) return;
+    await RAW.put('notifs', { id: uid(), pid, mid: id, kind: 'conf', at: Date.now(), actor: actor || '', actorName: ntNames.get(actor) || '', ...ntSnap(m), f: labels, ch: [], read: false });
+    ntBadgeSoon();
+  }).catch(e => console.warn('notif', e));
+}
 /** hàng đợi: xử lý lần lượt để không ghi đè lẫn nhau */
 function ntQueue(pid, evs, remote) {
   NT.q = NT.q.then(() => ntProcess(pid, evs, remote)).catch(e => console.warn('notif', e));
@@ -4155,6 +4261,7 @@ function ntLines(n) {
   if (n.kind === 'new') return [t("Điểm mới")];
   if (n.kind === 'del') return [t("Đã xóa điểm")];
   if (n.kind === 'bulk') return [t("{0} điểm được cập nhật cùng lúc", [n.n])];
+  if (n.kind === 'conf') return [t("Bạn và người này cùng sửa điểm. Bản của bạn được giữ, thay cho bản của họ ở: {0}", [(n.f || []).map(x => t(x)).join(', ')])];
   if (n.kind === 'rep') {
     const cnt = new Map(); Object.values(n.sts || {}).forEach(x => cnt.set(x.b, (cnt.get(x.b) || 0) + 1));
     return [t("Xuất báo cáo gồm {0} điểm", [n.n || 0]), ...[...cnt].map(([k, c]) => t("{0} điểm → {1}", [c, ntStLabel(k)]))];
@@ -4202,7 +4309,7 @@ async function renderNotifs() {
   shown.forEach((n, i) => {
     const d = ntDayLabel(n.at); if (d !== day) { day = d; html += `<div class="nt-day">${esc(d)}</div>`; }
     const m = curs[i], code = m ? markCode(m) : n.code || '', title = m ? m.title || '' : n.title || '';
-    const ic = { new: '+', upd: '✎', del: '×', bulk: '≡', rep: '▤' }[n.kind] || '•';
+    const ic = { new: '+', upd: '✎', del: '×', bulk: '≡', rep: '▤', conf: '!' }[n.kind] || '•';
     const who = ntWho(n.actor), pj = projs.get(n.pid)?.name || '';
     html += `<button class="nt-item${n.read ? '' : ' unread'}" data-id="${esc(n.id)}"><span class="nt-ic k-${n.kind}">${ic}</span><div class="nt-body">` +
       (n.kind === 'bulk' ? `<div class="nt-l1"><span class="nt-t">${esc(pj)}</span></div>` :
@@ -4474,15 +4581,20 @@ async function restoreBackup(file) {
     for (const d of man.drawings) {
       $('#busyText').textContent = t("Đang khôi phục bản vẽ {0}…", [d.name]);
       await DB.put('pdfs', { id: dMap.get(d.id), blob: await readBlob(d.pdf) });
-      await DB.put('drawings', { ...d, id: dMap.get(d.id), projectId: pid, thumb: await readBlob(d.thumb), pdf: undefined });
+      const dr = { ...d, id: dMap.get(d.id), projectId: pid, thumb: await readBlob(d.thumb), pdf: undefined }; cleanDwg(dr); // v2.16: kiểm dữ liệu file .pmk
+      await DB.put('drawings', dr);
     }
     for (const [i, ph] of man.photos.entries()) {
       if (i % 10 === 0) $('#busyText').textContent = t("Đang khôi phục ảnh {0}/{1}…", [i + 1, man.photos.length]);
-      await DB.put('photos', { ...ph, id: phMap.get(ph.id), projectId: pid, markerId: mkMap.get(ph.markerId), blob: await readBlob(ph.blob), thumb: await readBlob(ph.thumb), orig: ph.orig ? await readBlob(ph.orig) : undefined });
+      const pr = { ...ph, id: phMap.get(ph.id), projectId: pid, markerId: mkMap.get(ph.markerId), blob: await readBlob(ph.blob), thumb: await readBlob(ph.thumb), orig: ph.orig ? await readBlob(ph.orig) : undefined };
+      cleanPhoto(pr); await DB.put('photos', pr);
     }
-    for (const m of man.markers) await DB.put('markers', { ...m, id: mkMap.get(m.id), projectId: pid, drawingId: dMap.get(m.drawingId), photoIds: (m.photoIds || []).map(x => phMap.get(x)).filter(Boolean) });
+    for (const m of man.markers) {
+      const r = { ...m, id: mkMap.get(m.id), projectId: pid, drawingId: dMap.get(m.drawingId), photoIds: (Array.isArray(m.photoIds) ? m.photoIds : []).map(x => phMap.get(x)).filter(Boolean) };
+      if (cleanMark(r)) await DB.put('markers', r);
+    }
     const exists = (await DB.all('projects')).some(x => x.name === man.project.name);
-    await DB.put('projects', { ...man.project, id: pid, name: man.project.name + (exists ? t(" (khôi phục)") : ''), updated: now, lastBackup: now, backupSnooze: 0 });
+    await DB.put('projects', cleanProject({ ...man.project, id: pid, name: cStr(man.project.name, 2000) + (exists ? t(" (khôi phục)") : ''), updated: now, lastBackup: now, backupSnooze: 0 }));
     requestPersist(); unbusy(); toast(t("Đã khôi phục “{0}”", [man.project.name])); renderHome();
   } catch (e) { unbusy(); console.error(e); modal({ title: t("Khôi phục lỗi"), html: esc(e.message || e) }); }
 }
@@ -4663,10 +4775,10 @@ async function onGone(pid, why) {
 }
 async function reloadProject() {
   const pid = S.project.id;
-  S.project = await DB.get('projects', pid);
-  S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).sort((a, b) => a.created - b.created); sortDrawings();
-  S.markers = await DB.byIdx('markers', 'projectId', pid);
-  S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).map(ph => [ph.id, ph]));
+  S.project = cleanProject(await DB.get('projects', pid));
+  S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).filter(cleanDwg).sort((a, b) => a.created - b.created); sortDrawings();
+  S.markers = (await DB.byIdx('markers', 'projectId', pid)).filter(cleanMark);
+  S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).filter(cleanPhoto).map(ph => [ph.id, ph]));
 }
 async function shareDialog() {
   if (!Cloud.user) {
@@ -4873,6 +4985,6 @@ if ('launchQueue' in window) {
 }
 history.replaceState({ layer: 'home', n: 0 }, '');
 renderHome();
-Cloud.init({ raw: RAW, hooks: { onRemote, onChanges: ntQueue, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem } }).then(on => { if (on) { renderAcct(); renderHome(); } ntBadge(); });
+Cloud.init({ raw: RAW, hooks: { onRemote, onChanges: ntQueue, onProjects, onGone, onStatus: renderSync, toast, patch: patchMem, clean: cleanRec, onConflict: ntConflict } }).then(on => { if (on) { renderAcct(); renderHome(); } ntBadge(); });
 renderInstallBox();
 setTimeout(() => (window.requestIdleCallback || (f => f()))(() => loadPdfLib().catch(() => {})), 4000);
