@@ -826,3 +826,19 @@ button.cat-stat:active{background:#f1f5f9}
 #dwgNoFind .btn{margin-top:10px}
 .dwg-find{scroll-margin-top:10px}
 #project.finding .home-main::after{content:"";display:block;height:75vh}
+/* ---------- v2.19: sắp xếp bản vẽ ---------- */
+.ds-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.ds-opts .dg-opt{padding:6px 10px;gap:8px}
+.ds-opts .dg-opt span{font-size:14px;line-height:1.25}
+.ds-tip{display:flex;align-items:center;gap:8px;margin:10px 0 6px;font-size:13px;color:var(--muted)}
+.ds-tip span{flex:1;min-width:0}
+.ds-list{max-height:46dvh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:12px;background:#f8fafc;padding:6px}
+.ds-g{display:block;font-size:13px;color:#475569;padding:8px 6px 4px}
+.ds-row{display:flex;align-items:center;gap:6px;min-height:48px;padding:3px 6px 3px 0;margin-bottom:4px;background:#fff;border:1.5px solid var(--line);border-radius:10px}
+.ds-row.moved{border-color:#93c5fd}
+.ds-row.drag{border-color:var(--pri);background:#eff6ff;box-shadow:0 4px 14px rgba(15,23,42,.18);position:relative;z-index:1}
+.ds-grip{flex:none;width:44px;height:44px;display:grid;place-items:center;font-size:24px;line-height:1;color:#64748b;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.ds-row.drag .ds-grip{cursor:grabbing}
+.ds-nm{flex:1;min-width:0;font-size:14.5px;font-weight:600;color:#1e293b;overflow-wrap:anywhere;line-height:1.25;user-select:none;-webkit-user-select:none}
+.ds-row .wk-ib{flex:none}
+.sec-row:has(#pjSort)>span{margin-right:auto}

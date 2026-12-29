@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.18.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.19.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,17 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.19.0 – Sắp xếp thứ tự bản vẽ
+- Màn hình dự án, mục **Bản vẽ** có nút **Sắp xếp** (hiện khi dự án có từ 2 bản vẽ). Có 4 kiểu:
+  - **Theo tên (A–Z)**: số trong tên xếp theo giá trị, *Tầng 2* đứng trước *Tầng 10*.
+  - **Thêm trước ở trên**: như các bản cũ, là kiểu mặc định.
+  - **Mới thêm ở trên**.
+  - **Tự sắp xếp**: kéo nút **≡** hoặc bấm **↑ ↓**. Nút *Xếp lại theo tên* lấy thứ tự theo tên làm gốc rồi chỉnh tiếp. Bản vẽ thêm sau nằm ở cuối.
+- Dự án có nhóm bản vẽ: xếp trong từng nhóm. Thứ tự các nhóm vẫn đổi ở nút **Nhóm**.
+- Thứ tự này dùng chung cho danh sách bản vẽ, Bảng quản lý, Bộ lọc, báo cáo PDF và Excel.
+- Dự án nhóm: chỉ **Quản lý** đổi được, cả nhóm thấy cùng một thứ tự. Máy còn chạy bản cũ vẫn thấy thứ tự theo ngày thêm cho tới khi cập nhật.
+- Bản này gồm đủ các thay đổi của bản 2.18.0. Luật Firebase không đổi.
 
 ## Có gì mới trong bản 2.18.0 – Tìm tên bản vẽ
 - Màn hình dự án, mục **Bản vẽ** có ô **“Tìm tên bản vẽ…”** (hiện khi dự án có từ 2 bản vẽ). Gõ tới đâu lọc tới đó.

@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.18.0';
+const APP_VERSION = '2.19.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -107,10 +107,27 @@ const groupsOf = p => Array.isArray(p?.groups) ? p.groups : [];
 const grpOf = d => (d?.grp && groupsOf(S.project).some(g => g.id === d.grp)) ? d.grp : '';
 const grpName = id => id ? groupsOf(S.project).find(g => g.id === id)?.name || '' : '';
 const dwgGrpName = did => grpName(grpOf(S.drawings.find(d => d.id === did)));
-/** S.drawings theo thứ tự nhóm (nhóm 1, nhóm 2…, Chưa phân nhóm), trong nhóm theo ngày thêm – Bảng quản lý, báo cáo dùng chung thứ tự này */
+/* v2.19: THỨ TỰ BẢN VẼ – project.dsort = { by, ids } (dự án nhóm chỉ Quản lý sửa, cả nhóm thấy như nhau).
+   by: 'old' thêm trước ở trên (mặc định, như các bản cũ) | 'new' mới thêm ở trên | 'name' theo tên (số trong tên xếp theo giá trị: Tầng 2 trước Tầng 10) | 'man' tự sắp xếp theo ids.
+   ids được giữ lại khi đổi sang kiểu khác. Bản vẽ chưa có trong ids (mới thêm) nằm cuối. Dự án có nhóm: xếp trong từng nhóm. */
+const DSORTS = ['name', 'old', 'new', 'man'];
+const dsortBy = p => DSORTS.includes(p?.dsort?.by) ? p.dsort.by : 'old';
+const dsortIds = p => Array.isArray(p?.dsort?.ids) ? p.dsort.ids : [];
+const nameColl = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
+const cmpDwgName = (a, b) => nameColl.compare(a.name.normalize('NFC'), b.name.normalize('NFC'));
+/** hàm so sánh hai bản vẽ theo kiểu xếp */
+function dwgCmp(by, ids = []) {
+  const old = (a, b) => a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  if (by === 'new') return (a, b) => old(b, a);
+  if (by === 'name') return (a, b) => cmpDwgName(a, b) || old(a, b);
+  if (by === 'man') { const at = new Map(ids.map((id, i) => [id, i])), pos = d => at.get(d.id) ?? ids.length; return (a, b) => pos(a) - pos(b) || old(a, b); }
+  return old;
+}
+/** S.drawings theo thứ tự nhóm (nhóm 1, nhóm 2…, Chưa phân nhóm), trong nhóm theo kiểu xếp của dự án – Bảng quản lý, báo cáo dùng chung thứ tự này */
 function sortDrawings() {
   const gs = groupsOf(S.project).map(g => g.id), gi = d => { const i = gs.indexOf(grpOf(d)); return i < 0 ? gs.length : i; };
-  S.drawings.sort((a, b) => gi(a) - gi(b) || a.created - b.created);
+  const cmp = dwgCmp(dsortBy(S.project), dsortIds(S.project));
+  S.drawings.sort((a, b) => gi(a) - gi(b) || cmp(a, b));
 }
 const canEditGroups = pid => Cloud.canEditWorks(pid); // dự án cá nhân hoặc Quản lý dự án nhóm
 /** nhóm đang thu gọn trên màn hình dự án (nhớ trên máy, theo dự án) */
@@ -237,6 +254,7 @@ function cleanProject(p) {
   if (p.teams != null) p.teams = (Array.isArray(p.teams) ? p.teams : []).filter(x => cObj(x) && okId(x.id)).map(x => ({ ...x, name: cStr(x.name, 200),
     color: typeof x.color === 'string' && HEX_COL.test(x.color) ? x.color : NOTEAM_COL, off: !!x.off }));
   if (p.groups != null) p.groups = (Array.isArray(p.groups) ? p.groups : []).filter(g => cObj(g) && okId(g.id)).map(g => ({ ...g, name: cStr(g.name, 300) }));
+  if (p.dsort != null) p.dsort = cObj(p.dsort) && DSORTS.includes(p.dsort.by) ? { by: p.dsort.by, ids: (Array.isArray(p.dsort.ids) ? p.dsort.ids : []).filter(okId) } : ''; // v2.19
   return p;
 }
 /** dùng chung cho sync.js (hook clean) và nhập .pmk */
@@ -844,6 +862,7 @@ function renderDwgList() {
   const gs = groupsOf(p), useG = gs.length > 0;
   list.classList.toggle('grouped', useG);
   $('#pjGroups').hidden = !(useG || canEditGroups(p.id)) || !!S.sel;
+  $('#pjSort').hidden = S.drawings.length < 2 || !canEditGroups(p.id) || !!S.sel; // v2.19
   if (!useG) { shown.forEach(d => list.appendChild(card(d))); return; }
   const shut = finding ? dfShut : dgShutGet(p.id);
   for (const g of [...gs, { id: '', name: t("Chưa phân nhóm") }]) {
@@ -902,6 +921,7 @@ $('#pjSelDup').onclick = () => copyDialog(selIds(), true);
 $('#pjSelCopy').onclick = () => copyDialog(selIds(), false);
 $('#pjSelGrp').onclick = () => moveToGroup(selIds());
 $('#pjGroups').onclick = () => groupsDialog();
+$('#pjSort').onclick = () => sortDialog();
 async function renderReports() {
   const box = $('#rptList'); if (!box || !S.project) return;
   const rs = (await DB.byIdx('reports', 'projectId', S.project.id)).sort((a, b) => b.created - a.created);
@@ -1068,6 +1088,82 @@ async function groupsDialog() {
   await setProjectField(P.id, { groups: clean, updated: Date.now() });
   toast(gone ? t("Đã lưu {0} nhóm – {1} bản vẽ về Chưa phân nhóm", [clean.length, gone]) : t("Đã lưu {0} nhóm", [clean.length]));
   renderProject(); if (mgOpen()) renderMgr();
+}
+/* ======================= v2.19: SẮP XẾP BẢN VẼ ======================= */
+/** kéo hàng [data-id] bằng nút .ds-grip trong khối .ds-sec. Chỉ dời các hàng BÊN CẠNH, không gỡ hàng đang kéo khỏi trang (gỡ ra thì điện thoại ngắt cử chỉ kéo). */
+function dragRows(list, onDrop) {
+  list.addEventListener('pointerdown', e => {
+    const grip = e.target.closest('.ds-grip'); if (!grip || e.button) return;
+    e.preventDefault();
+    const row = grip.closest('.ds-row'), pid = e.pointerId; let y = e.clientY, raf = 0;
+    row.classList.add('drag');
+    const place = () => {
+      const mid = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+      let s;
+      while ((s = row.previousElementSibling)?.classList.contains('ds-row') && y < mid(s)) row.after(s);
+      while ((s = row.nextElementSibling)?.classList.contains('ds-row') && y > mid(s)) row.before(s);
+    };
+    const tick = () => { // giữ gần mép trên / dưới → danh sách tự cuộn
+      const r = list.getBoundingClientRect(), d = y < r.top + 36 ? -1 : y > r.bottom - 36 ? 1 : 0;
+      if (d) { list.scrollTop += d * 7; place(); }
+      raf = requestAnimationFrame(tick);
+    };
+    const move = ev => { if (ev.pointerId !== pid) return; y = ev.clientY; place(); };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      cancelAnimationFrame(raf); row.classList.remove('drag');
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      onDrop();
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    raf = requestAnimationFrame(tick);
+  });
+}
+/** chọn kiểu xếp; "Tự sắp xếp" thì kéo hàng hoặc bấm ↑ ↓ (trong từng nhóm) */
+async function sortDialog() {
+  const P = S.project; if (!P || !canEditGroups(P.id)) return;
+  const by0 = dsortBy(P), ids0 = dsortIds(P), all = [...S.drawings], gs = groupsOf(P);
+  let by = by0, ids = ids0.length ? [...ids0] : null; // null: chưa từng tự xếp → lấy thứ tự của kiểu đang chọn làm gốc
+  const OPTS = [['name', t("Theo tên (A–Z)")], ['old', t("Thêm trước ở trên")], ['new', t("Mới thêm ở trên")], ['man', t("Tự sắp xếp")]];
+  const secs = () => {
+    const ds = [...all].sort(dwgCmp('man', ids));
+    return (gs.length ? [...gs, { id: '', name: t("Chưa phân nhóm") }] : [{ id: '', name: '' }]).map(g => ({ g, ds: ds.filter(d => grpOf(d) === g.id) })).filter(x => x.ds.length);
+  };
+  const render = box => {
+    box.innerHTML = `<div class="ds-opts">${OPTS.map(([k, nm]) => `<button class="dg-opt ${by === k ? 'on' : ''}" data-by="${k}" aria-pressed="${by === k}"><i></i><span>${esc(nm)}</span></button>`).join('')}</div>` +
+      (by === 'man' ? `<div class="ds-tip"><span>${esc(t("Kéo ≡ hoặc bấm ↑ ↓ để đổi chỗ."))}</span><button class="link-btn" data-reset>${esc(t("Xếp lại theo tên"))}</button></div>
+        <div class="ds-list">${secs().map(({ g, ds }) => `<div class="ds-sec">${g.name ? `<b class="ds-g">${esc(g.name)}</b>` : ''}${ds.map(d => `<div class="ds-row" data-id="${esc(d.id)}">
+          <span class="ds-grip" aria-hidden="true">≡</span><span class="ds-nm">${esc(d.name)}</span>
+          <button class="wk-ib" data-mv="-1" aria-label="${esc(t("Lên"))}">↑</button><button class="wk-ib" data-mv="1" aria-label="${esc(t("Xuống"))}">↓</button></div>`).join('')}</div>`).join('')}</div>`
+      : `<p class="hint-txt">${esc((gs.length ? t("Áp dụng trong từng nhóm bản vẽ.") + ' ' : '') + t("Bản vẽ thêm sau này tự vào đúng chỗ."))}</p>`);
+    box.querySelectorAll('[data-by]').forEach(b => b.onclick = () => {
+      if (b.dataset.by === 'man' && !ids) ids = [...all].sort(dwgCmp(by)).map(d => d.id);
+      by = b.dataset.by; render(box);
+    });
+    const list = $('.ds-list', box); if (!list) return;
+    const sync = () => {
+      ids = [...list.querySelectorAll('.ds-row')].map(r => r.dataset.id);
+      list.querySelectorAll('.ds-row').forEach(r => {
+        $('[data-mv="-1"]', r).disabled = !r.previousElementSibling?.classList.contains('ds-row');
+        $('[data-mv="1"]', r).disabled = !r.nextElementSibling;
+      });
+    };
+    list.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => {
+      const r = b.closest('.ds-row');
+      if (b.dataset.mv === '1') r.nextElementSibling?.after(r); else r.previousElementSibling?.before(r);
+      sync(); r.scrollIntoView({ block: 'nearest' });
+      list.querySelectorAll('.moved').forEach(x => x.classList.remove('moved')); r.classList.add('moved');
+    });
+    $('[data-reset]', box).onclick = () => { ids = [...all].sort(dwgCmp('name')).map(d => d.id); render(box); };
+    dragRows(list, sync); sync();
+  };
+  const res = await modal({ title: t("Sắp xếp bản vẽ"), cls: 'ds-dlg', html: '', onOpen: b => render(b), buttons: [{ label: t("Hủy"), value: null }, { label: t("Lưu"), cls: 'primary', value: 'save' }] });
+  if (res !== 'save' || S.project?.id !== P.id || !canEditGroups(P.id)) return;
+  const next = { by, ids: by === 'man' ? ids : ids0 };
+  if (by === by0 && JSON.stringify(next.ids) === JSON.stringify(ids0)) return;
+  await setProjectField(P.id, { dsort: next, updated: Date.now() });
+  renderProject(); if (mgOpen()) renderMgr();
+  toast(t("Đã lưu thứ tự bản vẽ"));
 }
 /* ======================= v2.8: CÔNG TÁC THI CÔNG (danh sách bước – chỉ Quản lý sửa) ======================= */
 async function worksDialog() {
@@ -4622,6 +4718,7 @@ async function restoreBackup(file) {
       dropSync(r); if (cleanMark(r)) await DB.put('markers', r);
     }
     const exists = (await DB.all('projects')).some(x => x.name === man.project.name);
+    if (Array.isArray(man.project.dsort?.ids)) man.project.dsort.ids = man.project.dsort.ids.map(x => dMap.get(x)).filter(Boolean); // v2.19: bản vẽ khôi phục có id mới
     await DB.put('projects', cleanProject({ ...man.project, id: pid, name: cStr(man.project.name, 2000) + (exists ? t(" (khôi phục)") : ''), updated: now, lastBackup: now, backupSnooze: 0 }));
     requestPersist(); unbusy(); toast(t("Đã khôi phục “{0}”", [man.project.name])); renderHome();
   } catch (e) { unbusy(); console.error(e); modal({ title: t("Khôi phục lỗi"), html: esc(e.message || e) }); }

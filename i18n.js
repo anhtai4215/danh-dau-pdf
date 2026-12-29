@@ -1023,7 +1023,17 @@ const D = { en: {
 "Tìm tên bản vẽ…": "Search drawing name…",
 "Tìm tên bản vẽ": "Search drawing name",
 "Xóa tìm kiếm": "Clear search",
-"Không có bản vẽ nào khớp tên cần tìm.": "No drawing matches that name."
+"Không có bản vẽ nào khớp tên cần tìm.": "No drawing matches that name.",
+"Sắp xếp bản vẽ": "Sort drawings",
+"Theo tên (A–Z)": "By name (A–Z)",
+"Thêm trước ở trên": "Oldest first",
+"Mới thêm ở trên": "Newest first",
+"Tự sắp xếp": "Custom order",
+"Kéo ≡ hoặc bấm ↑ ↓ để đổi chỗ.": "Drag ≡ or tap ↑ ↓ to move.",
+"Xếp lại theo tên": "Reset to name order",
+"Áp dụng trong từng nhóm bản vẽ.": "Applied within each drawing group.",
+"Bản vẽ thêm sau này tự vào đúng chỗ.": "Drawings added later go to the right place automatically.",
+"Đã lưu thứ tự bản vẽ": "Drawing order saved"
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -2047,7 +2057,17 @@ const D = { en: {
 "Tìm tên bản vẽ…": "搜索图纸名称…",
 "Tìm tên bản vẽ": "搜索图纸名称",
 "Xóa tìm kiếm": "清除搜索",
-"Không có bản vẽ nào khớp tên cần tìm.": "没有匹配该名称的图纸。"
+"Không có bản vẽ nào khớp tên cần tìm.": "没有匹配该名称的图纸。",
+"Sắp xếp bản vẽ": "图纸排序",
+"Theo tên (A–Z)": "按名称 (A–Z)",
+"Thêm trước ở trên": "最早添加在前",
+"Mới thêm ở trên": "最新添加在前",
+"Tự sắp xếp": "自定义顺序",
+"Kéo ≡ hoặc bấm ↑ ↓ để đổi chỗ.": "拖动 ≡ 或点按 ↑ ↓ 调整位置。",
+"Xếp lại theo tên": "重置为按名称",
+"Áp dụng trong từng nhóm bản vẽ.": "在每个图纸分组内生效。",
+"Bản vẽ thêm sau này tự vào đúng chỗ.": "以后添加的图纸会自动排到相应位置。",
+"Đã lưu thứ tự bản vẽ": "已保存图纸顺序"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

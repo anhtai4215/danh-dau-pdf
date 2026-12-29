@@ -13,8 +13,8 @@ export const ROLE_HINT = {
   contrib: 'Tạo điểm, chỉ sửa điểm do mình tạo',
   viewer: 'Chỉ xem và xuất báo cáo',
 };
-const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works', 'teams', 'groups'];
-const MANAGER_ONLY_P = ['works', 'teams', 'groups']; // v2.8: danh sách công tác thi công; v2.13: đội thi công; v2.15: nhóm bản vẽ – chỉ Quản lý dự án được sửa
+const SHARED_P = ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix', 'logo', 'works', 'teams', 'groups', 'dsort'];
+const MANAGER_ONLY_P = ['works', 'teams', 'groups', 'dsort']; // v2.8: danh sách công tác thi công; v2.13: đội thi công; v2.15: nhóm bản vẽ; v2.19: thứ tự bản vẽ – chỉ Quản lý dự án được sửa
 const COLLS = ['drawings', 'markers', 'photos'];
 const KEEP_DAYS = 90, DAY = 864e5;
 const pad2 = n => String(n).padStart(2, '0');
@@ -622,6 +622,7 @@ async function pushProject(pid) {
     const patch = {};
     if (role === 'manager' || role === 'editor') for (const k of SHARED_P) {
       if (MANAGER_ONLY_P.includes(k) && role !== 'manager') continue;
+      if (k === 'dsort' && !rec[k]) continue; // v2.19: máy chưa biết thứ tự bản vẽ (vừa cập nhật app, đang mất mạng) thì không xóa thứ tự trên máy chủ
       if (stable(rec[k] ?? '') !== stable(srv[k] ?? '')) patch[k] = rec[k] ?? '';
     }
     if ((rec.seq || 1) > (srv.seq || 1)) patch.seq = rec.seq;
