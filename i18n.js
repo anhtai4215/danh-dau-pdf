@@ -1019,7 +1019,11 @@ const D = { en: {
 "Tài khoản <b>{0}</b> còn <b>{1} thay đổi</b> chưa gửi trên máy này. Dùng tài khoản <b>{2}</b> sẽ xóa hẳn các thay đổi đó. Bấm Hủy để quay lại đăng nhập {0}.": "Account <b>{0}</b> still has <b>{1} unsent changes</b> on this device. Using account <b>{2}</b> will delete them permanently. Tap Cancel to go back and sign in as {0}.",
 "Xóa và dùng tài khoản mới": "Delete and use new account",
 "Phiên đăng nhập đã hết hạn. Chạm dòng trạng thái đồng bộ để đăng nhập lại – không cần đăng xuất, dữ liệu trên máy được giữ nguyên.": "Your session has expired. Tap the sync status line to sign in again – no need to sign out, data on this device is kept.",
-"Máy chủ từ chối một số thay đổi – vẫn giữ trên máy. Chạm dòng trạng thái để xem.": "The server refused some changes – they are kept on this device. Tap the status line to view."
+"Máy chủ từ chối một số thay đổi – vẫn giữ trên máy. Chạm dòng trạng thái để xem.": "The server refused some changes – they are kept on this device. Tap the status line to view.",
+"Tìm tên bản vẽ…": "Search drawing name…",
+"Tìm tên bản vẽ": "Search drawing name",
+"Xóa tìm kiếm": "Clear search",
+"Không có bản vẽ nào khớp tên cần tìm.": "No drawing matches that name."
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -2039,7 +2043,11 @@ const D = { en: {
 "Tài khoản <b>{0}</b> còn <b>{1} thay đổi</b> chưa gửi trên máy này. Dùng tài khoản <b>{2}</b> sẽ xóa hẳn các thay đổi đó. Bấm Hủy để quay lại đăng nhập {0}.": "账号 <b>{0}</b> 在本机还有 <b>{1} 项更改</b>未发送。使用账号 <b>{2}</b> 将永久删除这些更改。点按“取消”以返回并登录 {0}。",
 "Xóa và dùng tài khoản mới": "删除并使用新账号",
 "Phiên đăng nhập đã hết hạn. Chạm dòng trạng thái đồng bộ để đăng nhập lại – không cần đăng xuất, dữ liệu trên máy được giữ nguyên.": "登录已过期。点按同步状态行重新登录 – 无需退出登录，本机数据会保留。",
-"Máy chủ từ chối một số thay đổi – vẫn giữ trên máy. Chạm dòng trạng thái để xem.": "服务器拒绝了部分更改 – 已保留在本机。点按状态行查看。"
+"Máy chủ từ chối một số thay đổi – vẫn giữ trên máy. Chạm dòng trạng thái để xem.": "服务器拒绝了部分更改 – 已保留在本机。点按状态行查看。",
+"Tìm tên bản vẽ…": "搜索图纸名称…",
+"Tìm tên bản vẽ": "搜索图纸名称",
+"Xóa tìm kiếm": "清除搜索",
+"Không có bản vẽ nào khớp tên cần tìm.": "没有匹配该名称的图纸。"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

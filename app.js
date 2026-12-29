@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.17.1';
+const APP_VERSION = '2.18.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -139,6 +139,14 @@ function teamsIn(m) {
   const p = workProg(m); if (p) p.w.steps.forEach(s => { const x = stepTeam(m, s.id); if (x) set.add(x); });
   return [...set];
 }
+/* v2.18: tìm bản vẽ theo TÊN – không phân biệt hoa/thường, có dấu/không dấu, dấu gạch và khoảng trắng ("a101" = "A-101");
+   gõ nhiều từ thì tên phải có đủ các từ, thứ tự nào cũng được. */
+const findKey = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+const findSquash = s => findKey(s).replace(/[^\p{L}\p{N}]+/gu, '');
+const findWords = q => String(q || '').split(/\s+/).map(findSquash).filter(Boolean);
+/** các từ đang tìm ở màn hình dự án ([] = không tìm) */
+const dwgFindWords = () => S.drawings.length > 1 ? findWords($('#dwgFind').value) : [];
+const dwgFound = (ws = dwgFindWords()) => ws.length ? S.drawings.filter(d => { const k = findSquash(d.name); return ws.every(w => k.includes(w)); }) : S.drawings;
 const lastTeamKey = () => 'pm.lastTeam.' + (S.project?.id || '');
 const teamDot = (id, sz = 10) => `<i class="tm-dot" style="width:${sz}px;height:${sz}px;background:${id ? teamColor(id) : '#fff'};${id ? '' : 'border:1.5px dashed #64748b;'}"></i>`;
 /** chip tên đội (html) */
@@ -756,7 +764,7 @@ async function openProject(pid) {
     S.drawings = (await DB.byIdx('drawings', 'projectId', pid)).filter(cleanDwg).sort((a, b) => a.created - b.created); sortDrawings();
     S.markers = (await DB.byIdx('markers', 'projectId', pid)).filter(cleanMark); // v2.16: dữ liệu cũ đã lưu trên máy cũng được kiểm lại
     S.photos = new Map((await DB.byIdx('photos', 'projectId', pid)).filter(cleanPhoto).map(ph => [ph.id, ph]));
-    S.filter = emptyFilter(); S.sel = null;
+    S.filter = emptyFilter(); S.sel = null; $('#dwgFind').value = ''; dfShut.clear();
     showScreen('project');
     if (!hasLayer('project')) pushLayer('project', closeProject);
     renderProject(); renderReports();
@@ -806,13 +814,21 @@ function renderProject() {
     if (!pool.some(m => m.cat === c)) { toast(fOn ? t("Không có điểm {0} nào theo bộ lọc", [t(CATS[c].name)]) : t("Chưa có điểm {0} nào", [t(CATS[c].name)])); return; }
     openProjList(c);
   });
-  $('#pjDwgCount').textContent = S.drawings.length ? `(${S.drawings.length})` : '';
+  renderDwgList();
+}
+const dfShut = new Set(); // v2.18: nhóm người dùng tự thu gọn trong lúc đang tìm (không lưu; bình thường tìm là mở hết nhóm)
+/** danh sách bản vẽ của dự án, theo ô tìm tên (v2.18) */
+function renderDwgList() {
+  const p = S.project, ws = dwgFindWords(), finding = ws.length > 0, shown = dwgFound(ws);
+  $('#dwgFindBox').hidden = S.drawings.length < 2; $('#dwgFindClear').hidden = !$('#dwgFind').value;
+  $('#pjDwgCount').textContent = S.drawings.length ? `(${finding ? shown.length + '/' : ''}${S.drawings.length})` : '';
   $('#emptyDwg').hidden = S.drawings.length > 0;
   if (S.sel) for (const id of [...S.sel]) if (!S.drawings.some(d => d.id === id)) S.sel.delete(id);
   $('#pjSelect').hidden = !S.drawings.length && !S.sel;
   $('#pjSelect span').textContent = S.sel ? t("Xong") : t("Chọn");
   renderSelBar();
   const list = $('#dwgList'); list.innerHTML = '';
+  $('#dwgNoFind').hidden = !finding || shown.length > 0;
   const card = d => {
     const mk = S.markers.filter(m => m.drawingId === d.id), open = mk.filter(m => !isClosed(m)).length;
     const el = document.createElement('div'); el.className = 'proj'; el.setAttribute('role', 'button');
@@ -828,11 +844,11 @@ function renderProject() {
   const gs = groupsOf(p), useG = gs.length > 0;
   list.classList.toggle('grouped', useG);
   $('#pjGroups').hidden = !(useG || canEditGroups(p.id)) || !!S.sel;
-  if (!useG) { S.drawings.forEach(d => list.appendChild(card(d))); return; }
-  const shut = dgShutGet(p.id);
+  if (!useG) { shown.forEach(d => list.appendChild(card(d))); return; }
+  const shut = finding ? dfShut : dgShutGet(p.id);
   for (const g of [...gs, { id: '', name: t("Chưa phân nhóm") }]) {
-    const ds = S.drawings.filter(d => grpOf(d) === g.id);
-    if (!g.id && !ds.length) continue;
+    const ds = shown.filter(d => grpOf(d) === g.id);
+    if ((finding || !g.id) && !ds.length) continue;
     const ids = new Set(ds.map(d => d.id)), mk = S.markers.filter(m => ids.has(m.drawingId)), open = mk.filter(m => !isClosed(m)).length;
     const key = g.id || '_', isShut = shut.has(key) && ds.length > 0;
     const nSel = S.sel ? ds.filter(d => S.sel.has(d.id)).length : 0;
@@ -840,7 +856,7 @@ function renderProject() {
     h.innerHTML = (S.sel && ds.length ? `<button class="dg-ck ${nSel === ds.length ? 'on' : nSel ? 'part' : ''}" aria-label="${esc(t("Chọn cả nhóm"))}"><svg><use href="#i-check"/></svg></button>` : '') +
       `<button class="dg-tog" aria-expanded="${!isShut}"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <b>${esc(g.name)}</b><span class="dg-n">${esc(t("{0} bản vẽ", [ds.length]))}${mk.length ? ' · ' + esc(t("{0} điểm", [mk.length])) : ''}${open ? ` · <em>${esc(t("{0} chưa xong", [open]))}</em>` : ''}</span></button>`;
-    h.querySelector('.dg-tog').onclick = () => { if (!ds.length) return; const s2 = dgShutGet(p.id); if (s2.has(key)) s2.delete(key); else s2.add(key); dgShutSet(p.id, s2); renderProject(); };
+    h.querySelector('.dg-tog').onclick = () => { if (!ds.length) return; if (finding) { if (!dfShut.delete(key)) dfShut.add(key); renderDwgList(); return; } const s2 = dgShutGet(p.id); if (s2.has(key)) s2.delete(key); else s2.add(key); dgShutSet(p.id, s2); renderProject(); };
     const ck = h.querySelector('.dg-ck');
     if (ck) ck.onclick = () => { const all = ds.every(d => S.sel.has(d.id)); ds.forEach(d => all ? S.sel.delete(d.id) : S.sel.add(d.id)); renderProject(); };
     list.appendChild(h);
@@ -850,6 +866,14 @@ function renderProject() {
     ds.forEach(d => box.appendChild(card(d))); list.appendChild(box);
   }
 }
+function dwgFindClear() { $('#dwgFind').value = ''; dfShut.clear(); if (S.project) renderDwgList(); }
+$('#dwgFind').addEventListener('input', () => { dfShut.clear(); if (S.project) renderDwgList(); });
+$('#dwgFind').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); }); // Enter / Tìm → cất bàn phím
+// điện thoại: bàn phím che nửa dưới màn hình → đưa ô tìm lên sát đầu trang để thấy kết quả (chừa sẵn khoảng trống khi danh sách ngắn lại)
+$('#dwgFind').addEventListener('focus', () => { if (innerWidth >= 900) return; $('#project').classList.add('finding'); setTimeout(() => $('#dwgFindBox').scrollIntoView({ block: 'start' }), 60); });
+$('#dwgFind').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('#dwgFind')) $('#project').classList.remove('finding'); }, 250)); // trễ một nhịp để không lệch chỗ đang chạm
+$('#dwgFindClear').onclick = () => { dwgFindClear(); $('#dwgFind').focus(); };
+$('#dwgNoFindClear').onclick = dwgFindClear;
 /* ---------- v2.7: chọn nhiều bản vẽ → báo cáo / nhân bản / sao chép sang dự án khác ---------- */
 function enterSel(firstId) {
   if (S.sel) return;
@@ -863,7 +887,8 @@ function renderSelBar() {
   if (!on) return;
   const n = S.sel.size, all = S.drawings.length;
   $('#pjSelCount').textContent = t("Đã chọn {0}/{1} bản vẽ", [n, all]);
-  $('#pjSelAll').textContent = n === all && all ? t("Bỏ chọn tất cả") : t("Chọn tất cả");
+  const vis = dwgFound(); // v2.18: đang tìm → "Chọn tất cả" chỉ gồm các bản vẽ đang hiện
+  $('#pjSelAll').textContent = vis.length && vis.every(d => S.sel.has(d.id)) ? t("Bỏ chọn tất cả") : t("Chọn tất cả");
   ['#pjSelReport', '#pjSelDup', '#pjSelCopy', '#pjSelGrp'].forEach(sel => { $(sel).disabled = !n; });
   $('#pjSelDup').hidden = !Cloud.canManageDwg(S.project.id);
   $('#pjSelGrp').hidden = !canMoveGrp(S.project.id); // v2.15
@@ -871,7 +896,7 @@ function renderSelBar() {
 const selIds = () => S.drawings.filter(d => S.sel?.has(d.id)).map(d => d.id); // giữ thứ tự bản vẽ trong dự án
 $('#pjSelect').onclick = () => S.sel ? closeLayer('select') : enterSel();
 $('#pjSelDone').onclick = () => closeLayer('select');
-$('#pjSelAll').onclick = () => { if (S.sel.size === S.drawings.length) S.sel.clear(); else S.drawings.forEach(d => S.sel.add(d.id)); renderProject(); };
+$('#pjSelAll').onclick = () => { const vis = dwgFound(), on = vis.every(d => S.sel.has(d.id)); vis.forEach(d => on ? S.sel.delete(d.id) : S.sel.add(d.id)); renderProject(); };
 $('#pjSelReport').onclick = () => openReport(selIds());
 $('#pjSelDup').onclick = () => copyDialog(selIds(), true);
 $('#pjSelCopy').onclick = () => copyDialog(selIds(), false);
@@ -1425,6 +1450,7 @@ async function addDrawings(files) {
       await modal({ title: t("Không mở được PDF"), html: `<b>${esc(file.name)}</b><br>` + esc(err?.name === 'PasswordException' ? t("File PDF có mật khẩu – hãy gỡ mật khẩu trước.") : (err?.message || err)) });
     }
   }
+  $('#dwgFind').value = ''; // v2.18: bỏ ô tìm để thấy bản vẽ vừa thêm
   unbusy(); touchProject(); renderProject(); requestPersist();
   if (files.length === 1 && last) openDrawing(last.id);
 }

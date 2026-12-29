@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.17.1: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.18.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,14 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.18.0 – Tìm tên bản vẽ
+- Màn hình dự án, mục **Bản vẽ** có ô **“Tìm tên bản vẽ…”** (hiện khi dự án có từ 2 bản vẽ). Gõ tới đâu lọc tới đó.
+- Không cần gõ dấu, chữ hoa hay dấu gạch: `tang 1` ra *Mặt bằng tầng 1*, `a101` ra *A-101*. Gõ nhiều từ thì tên phải có đủ các từ, thứ tự nào cũng được.
+- Nhóm đang thu gọn tự mở khi có bản vẽ khớp; xóa ô tìm thì trở lại như cũ.
+- Khi đang **Chọn** nhiều bản vẽ, *Chọn tất cả* chỉ chọn các bản vẽ đang hiện; bản vẽ đã chọn trước đó vẫn được giữ.
+- Mở bản vẽ rồi quay lại thì chữ đang tìm vẫn còn; thoát dự án hoặc thêm bản vẽ mới thì ô tìm được xóa.
+- Bản này gồm đủ các thay đổi của bản 2.17.0 và 2.17.1. Luật Firebase không đổi.
 
 ## Có gì mới trong bản 2.17.1 – Tô xanh bước đã xong trong báo cáo
 - **Báo cáo PDF**, phụ lục chi tiết, điểm *Hiện trạng*: bước thi công **đã xong** in chữ **xanh lá**; bước *chưa làm* giữ màu cũ.
