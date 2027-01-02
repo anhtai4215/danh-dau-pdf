@@ -842,3 +842,18 @@ button.cat-stat:active{background:#f1f5f9}
 .ds-nm{flex:1;min-width:0;font-size:14.5px;font-weight:600;color:#1e293b;overflow-wrap:anywhere;line-height:1.25;user-select:none;-webkit-user-select:none}
 .ds-row .wk-ib{flex:none}
 .sec-row:has(#pjSort)>span{margin-right:auto}
+
+/* v2.20: bước "nếu có" */
+.wk-opt{display:flex;align-items:center;gap:5px;flex:none;height:34px;padding:0 8px;border-radius:8px;background:#f1f5f9;color:#475569;font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}
+.modal-body .wk-opt input[type=checkbox]{width:17px;height:17px;margin:0;flex:none;accent-color:#d97706}
+.wk-step.opt .num{background:#fff;color:#b45309;box-shadow:inset 0 0 0 2px #f59e0b}
+.wk-step.opt .wk-opt{background:#fef3c7;color:#92400e}
+.opt-tag{display:inline-block;font-size:11px;font-weight:700;line-height:1.5;padding:0 6px;border-radius:8px;background:#fef3c7;color:#92400e;vertical-align:1px;white-space:nowrap}
+.sp-row.optn{border:1.5px dashed #f59e0b;border-radius:12px;background:#fff;padding:7px 8px;margin:3px 0}
+.sp-row.optn .sp-ck{border:2px dashed #f59e0b}
+.sp-row.optn input[type=date]{border:1px solid var(--line);border-radius:7px;padding:2px 4px;font-size:12.5px;font-family:inherit;color:#1d4ed8}
+.sp-row.optn .sp-go{background:#b45309}
+.sp-row.optn .sp-alt{background:#92400e}
+.sp-row.optn .sp-go:has(+ .sp-alt){border-radius:10px 0 0 10px}
+@media (max-width:520px){.wk-step{flex-wrap:wrap}.modal-body .wk-step input[type=text]{flex-basis:calc(100% - 150px)}.wk-opt{order:9;margin-left:28px;height:32px}}
+@media (min-width:640px){.modal-box.wk-dlg{max-width:600px;width:600px}}

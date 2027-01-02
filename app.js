@@ -7,7 +7,7 @@ import { Cloud, ROLES, ROLE_HINT } from './sync.js';
 translateDOM(); document.title = t("Đánh dấu PDF");
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', import.meta.url).href;
 
-const APP_VERSION = '2.19.0';
+const APP_VERSION = '2.20.0';
 const $ = (s, r = document) => r.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -78,18 +78,28 @@ const WORK_CAT = 'HT';
 const worksOf = p => Array.isArray(p?.works) ? p.works : [];
 const activeWorks = p => worksOf(p).filter(w => !w.off && w.steps?.length);
 const workOf = m => m?.cat === WORK_CAT && m.work ? worksOf(S.project).find(w => w.id === m.work) || null : null;
+/* v2.20: BƯỚC "NẾU CÓ" – step.opt = true: có làm thì tick, không làm thì bỏ qua. Vẫn giữ vị trí trong trình tự nhưng không tính vào tiến độ x/y,
+   không chặn bước sau, không tự tick khi tick bước sau; tick được cả khi các bước sau đã xong. Công tác phải có ít nhất 1 bước bắt buộc
+   (dữ liệu lỗi: mọi bước đều "nếu có" → coi như tất cả bắt buộc). */
+const reqSteps = w => { const a = w?.steps || [], q = a.filter(s => !s.opt); return q.length ? q : a; };
+const isOptStep = (w, s) => !!s?.opt && !reqSteps(w).includes(s);
+/** bước sid của công tác wid là bước "nếu có" */
+const optStepId = (wid, sid) => { const w = worksOf(S.project).find(x => x.id === wid), s = w?.steps.find(x => x.id === sid); return !!s && isOptStep(w, s); };
+/** "5 bước" hoặc "5 bước + 1 nếu có" */
+const stepsTxt = w => { const q = reqSteps(w).length, o = (w.steps || []).length - q; return t("{0} bước", [q]) + (o ? ' + ' + t("{0} nếu có", [o]) : ''); };
 function workProg(m) {
   const w = workOf(m); if (!w) return null;
-  const st = m.steps || {}, steps = w.steps || [];
-  const done = steps.filter(s => st[s.id]).length;
-  return { w, done, total: steps.length, next: steps.find(s => !st[s.id]) || null, last: [...steps].reverse().find(s => st[s.id]) || null };
+  const st = m.steps || {}, steps = w.steps || [], req = reqSteps(w);
+  const done = req.filter(s => st[s.id]).length;
+  return { w, done, total: req.length, next: req.find(s => !st[s.id]) || null, last: [...steps].reverse().find(s => st[s.id]) || null,
+    shown: steps.filter(s => st[s.id] || !isOptStep(w, s)) };
 }
 const progTxt = m => { const p = workProg(m); return p ? `${p.done}/${p.total}` : ''; };
 /** cập nhật m.status theo số bước đã xong; trả về true nếu trạng thái đổi */
 function stepStatus(m) {
   const p = workProg(m); if (!p) return false;
   const fl = flowOf(m.cat), old = m.status;
-  m.status = p.total && p.done >= p.total ? fl[fl.length - 1] : p.done ? fl[1] : fl[0];
+  m.status = p.total && p.done >= p.total ? fl[fl.length - 1] : p.last ? fl[1] : fl[0];
   return old !== m.status;
 }
 const lastWorkKey = () => 'pm.lastWork.' + (S.project?.id || '');
@@ -250,7 +260,7 @@ function cleanProject(p) {
   for (const k of ['name', 'code', 'loc', 'owner', 'to', 'company', 'author', 'signers', 'prefix']) if (p[k] != null) p[k] = cStr(p[k], 2000);
   if (p.logo != null && !(typeof p.logo === 'string' && /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]*$/.test(p.logo))) p.logo = '';
   if (p.works != null) p.works = (Array.isArray(p.works) ? p.works : []).filter(w => cObj(w) && okId(w.id)).map(w => ({ ...w, name: cStr(w.name, 300), off: !!w.off,
-    steps: (Array.isArray(w.steps) ? w.steps : []).filter(s => cObj(s) && okId(s.id)).map(s => ({ ...s, name: cStr(s.name, 300) })) }));
+    steps: (Array.isArray(w.steps) ? w.steps : []).filter(s => cObj(s) && okId(s.id)).map(s => ({ ...s, name: cStr(s.name, 300), opt: !!s.opt })) }));
   if (p.teams != null) p.teams = (Array.isArray(p.teams) ? p.teams : []).filter(x => cObj(x) && okId(x.id)).map(x => ({ ...x, name: cStr(x.name, 200),
     color: typeof x.color === 'string' && HEX_COL.test(x.color) ? x.color : NOTEAM_COL, off: !!x.off }));
   if (p.groups != null) p.groups = (Array.isArray(p.groups) ? p.groups : []).filter(g => cObj(g) && okId(g.id)).map(g => ({ ...g, name: cStr(g.name, 300) }));
@@ -301,9 +311,9 @@ function teamSymbol(m, label, r = 13, cx = 0, cy = 0) {
   const mt = markTeam(m), p = workProg(m), f = v => +v.toFixed(2);
   let ring = '';
   if (p && p.total) {
-    const R = r * 1.42, sw = r * 0.36, n = p.total, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
+    const R = r * 1.42, sw = r * 0.36, n = p.shown.length, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
     ring += `<circle r="${f(R)}" fill="none" stroke="#fff" stroke-width="${f(sw + r * 0.22)}"/>`;
-    p.w.steps.forEach((s, i) => {
+    p.shown.forEach((s, i) => {
       const tm = stepTeam(m, s.id), col = m.steps?.[s.id] ? (tm ? teamColor(tm) : '#334155') : '#cbd5e1';
       if (n === 1) { ring += `<circle r="${f(R)}" fill="none" stroke="${col}" stroke-width="${f(sw)}"/>`; return; }
       const a0 = -Math.PI / 2 + i * 2 * Math.PI / n + gap / 2, a1 = -Math.PI / 2 + (i + 1) * 2 * Math.PI / n - gap / 2;
@@ -1175,7 +1185,7 @@ async function worksDialog() {
   const tickedOn = (wid, sid) => S.markers.filter(m => m.cat === WORK_CAT && m.work === wid && m.steps?.[sid]).length;
   let ask = null; // { w, s }: đang hỏi xóa một bước đã có tick
   const render = box => {
-    box.innerHTML = `<p class="hint-txt">${esc(can ? t("Mỗi công tác là một chuỗi bước làm theo thứ tự (VD: Lắp khung → Vào kính → Bơm keo). Khi ghi nhận Hiện trạng, chọn công tác rồi tick từng bước.") : t("Chỉ Quản lý dự án được sửa danh sách này."))}</p>` +
+    box.innerHTML = `<p class="hint-txt">${esc(can ? t("Mỗi công tác là một chuỗi bước làm theo thứ tự (VD: Lắp khung → Vào kính → Bơm keo). Khi ghi nhận Hiện trạng, chọn công tác rồi tick từng bước.") + ' ' + t("Bước không phải lúc nào cũng làm (VD: Sửa khung) thì tick “Nếu có”: có làm thì tick, không làm thì bỏ qua.") : t("Chỉ Quản lý dự án được sửa danh sách này."))}</p>` +
       list.map((w, wi) => {
         const n = usedBy(w.id);
         return `<div class="wk-card ${w.off ? 'off' : ''}" data-w="${wi}">
@@ -1183,13 +1193,19 @@ async function worksDialog() {
           <span class="wk-use">${esc(n ? t("{0} vị trí", [n]) : t("chưa dùng"))}</span>
           ${can ? (n ? `<button class="wk-sm" data-act="off">${esc(w.off ? t("Dùng lại") : t("Ngừng dùng"))}</button>` : `<button class="wk-ib del" data-act="delw" aria-label="${esc(t("Xóa công tác"))}">✕</button>`) : ''}</div>
         ${w.off ? `<div class="wk-use">${esc(t("Đã ngừng dùng: không hiện khi chọn công tác cho điểm mới; dữ liệu cũ giữ nguyên."))}</div>` : ''}
-        ${w.steps.map((st, si) => `<div class="wk-step" data-s="${si}"><span class="num">${si + 1}</span>${can ? `<input type="text" class="wk-sname" value="${esc(st.name)}" placeholder="${esc(t("Tên bước"))}">
-          <button class="wk-ib" data-act="up" ${si ? '' : 'disabled'} aria-label="${esc(t("Lên"))}">↑</button><button class="wk-ib" data-act="down" ${si < w.steps.length - 1 ? '' : 'disabled'} aria-label="${esc(t("Xuống"))}">↓</button><button class="wk-ib del" data-act="dels" aria-label="${esc(t("Xóa bước"))}">✕</button>` : `<span class="ro-s">${esc(st.name)}</span>`}</div>
+        ${w.steps.map((st, si) => `<div class="wk-step ${st.opt ? 'opt' : ''}" data-s="${si}"><span class="num">${si + 1}</span>${can ? `<input type="text" class="wk-sname" value="${esc(st.name)}" placeholder="${esc(t("Tên bước"))}"><label class="wk-opt"><input type="checkbox" data-opt ${st.opt ? 'checked' : ''}>${esc(t("Nếu có"))}</label>
+          <button class="wk-ib" data-act="up" ${si ? '' : 'disabled'} aria-label="${esc(t("Lên"))}">↑</button><button class="wk-ib" data-act="down" ${si < w.steps.length - 1 ? '' : 'disabled'} aria-label="${esc(t("Xuống"))}">↓</button><button class="wk-ib del" data-act="dels" aria-label="${esc(t("Xóa bước"))}">✕</button>` : `<span class="ro-s">${esc(st.name)}</span>${st.opt ? `<span class="opt-tag">${esc(t("Nếu có"))}</span>` : ''}`}</div>
           ${ask && ask.w === wi && ask.s === si ? `<div class="work-none"><span>${esc(t("{0} vị trí đã tick bước này – xóa bước sẽ mất các tick đó.", [tickedOn(w.id, st.id)]))}</span><button class="wk-sm" data-act="dels-no">${esc(t("Giữ"))}</button><button class="wk-sm" style="background:#dc2626;color:#fff" data-act="dels-ok">${esc(t("Xóa"))}</button></div>` : ''}`).join('')}
         ${can ? `<button class="wk-add-step" data-act="adds">${esc(t("+ Thêm bước"))}</button>` : ''}</div>`;
       }).join('') + (can ? `<button class="wk-add" data-act="addw">${esc(t("+ Thêm công tác"))}</button>` : '');
     box.querySelectorAll('.wk-name').forEach(i => i.oninput = () => { list[+i.closest('.wk-card').dataset.w].name = i.value; });
     box.querySelectorAll('.wk-sname').forEach(i => i.oninput = () => { list[+i.closest('.wk-card').dataset.w].steps[+i.closest('.wk-step').dataset.s].name = i.value; });
+    box.querySelectorAll('[data-opt]').forEach(i => i.onchange = () => {
+      const row = i.closest('.wk-step'), w = list[+row.closest('.wk-card').dataset.w], st = w.steps[+row.dataset.s];
+      if (i.checked && !w.steps.some(s => s !== st && !s.opt)) { i.checked = false; toast(t("Mỗi công tác cần ít nhất 1 bước bắt buộc")); return; }
+      if (i.checked) st.opt = true; else delete st.opt;
+      row.classList.toggle('opt', i.checked);
+    });
     box.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
       const card = b.closest('.wk-card'), wi = card ? +card.dataset.w : -1, w = list[wi];
       const sEl = b.closest('.wk-step') || b.closest('.work-none')?.previousElementSibling, si = sEl ? +sEl.dataset.s : -1;
@@ -1216,7 +1232,8 @@ async function worksDialog() {
   // làm sạch: tên trống → tên mặc định; bước trống bỏ đi (trừ bước đã có tick); công tác trống chưa dùng bỏ đi
   const clean = [];
   list.forEach((w, i) => {
-    const steps = w.steps.map((s, k) => ({ id: s.id, name: (s.name || '').trim() || (tickedOn(w.id, s.id) ? t("Bước {0}", [k + 1]) : '') })).filter(s => s.name);
+    const steps = w.steps.map((s, k) => ({ id: s.id, name: (s.name || '').trim() || (tickedOn(w.id, s.id) ? t("Bước {0}", [k + 1]) : ''), ...(s.opt ? { opt: true } : {}) })).filter(s => s.name);
+    if (steps.every(s => s.opt)) steps.forEach(s => delete s.opt); // phải còn ít nhất 1 bước bắt buộc
     const name = (w.name || '').trim();
     if (!steps.length && !usedBy(w.id)) return;
     const o = { id: w.id, name: name || t("Công tác {0}", [i + 1]), steps };
@@ -1874,7 +1891,7 @@ function setQuick(wid) {
 function pickQuick() {
   const ws = activeWorks(S.project);
   if (ws.length === 1) { setQuick(ws[0].id); return; }
-  menu(ws.map(w => ({ label: `${w.name} (${t("{0} bước", [w.steps.length])})`, icon: 'k-tick', action: () => setQuick(w.id) })));
+  menu(ws.map(w => ({ label: `${w.name} (${stepsTxt(w)})`, icon: 'k-tick', action: () => setQuick(w.id) })));
 }
 $('#btnQuick').onclick = () => S.quick ? setQuick(null) : pickQuick();
 async function quickTick(m) {
@@ -1952,7 +1969,7 @@ const passFilter = m => {
   if (f.photo === 'no' && m.photoIds?.length) return false;
   if (f.rep) { const rs = repsOf(m); if (f.rep === 'none' ? rs.length : f.rep === 'any' ? !rs.length : !rs.some(x => 'r:' + x.id === f.rep)) return false; }
   if (f.work && !(m.cat === WORK_CAT && m.work === f.work)) return false; // v2.8: theo công tác thi công
-  if (f.work && f.step && m.steps?.[f.step]) return false;              // … và chưa xong bước này
+  if (f.work && f.step && !!m.steps?.[f.step] !== optStepId(f.work, f.step)) return false; // … và chưa xong bước này (v2.20: bước “nếu có” → có làm bước này)
   // v2.13: đội thi công – teams: id đội ('' = chưa giao); tmode 'main' = đội phụ trách, 'any' = có tham gia làm; toth = có bước do đội khác làm
   if (f.teams?.length && !(m.cat === WORK_CAT && f.teams.some(x => x === '' ? !markTeam(m) : f.tmode === 'any' ? teamsIn(m).includes(x) : markTeam(m) === x))) return false;
   if (f.toth && !hasOther(m)) return false;
@@ -2231,7 +2248,7 @@ function paintWork(m) {
   } else {
     const opts = works.filter(w => (!w.off && w.steps?.length) || w.id === m.work);
     row.innerHTML = `<label class="fld"><span>${esc(t("Công tác"))}</span><select id="shWork"><option value="">${esc(t("— Không theo dõi hạng mục —"))}</option>${opts.map(w =>
-      `<option value="${w.id}" ${w.id === m.work ? 'selected' : ''}>${esc(w.name)} (${esc(t("{0} bước", [w.steps.length]))})${w.off ? esc(t(" – ngừng dùng")) : ''}</option>`).join('')}</select></label>`;
+      `<option value="${w.id}" ${w.id === m.work ? 'selected' : ''}>${esc(w.name)} (${esc(stepsTxt(w))})${w.off ? esc(t(" – ngừng dùng")) : ''}</option>`).join('')}</select></label>`;
     $('#shWork').disabled = !Cloud.canEditMark(m);
     $('#shWork').onchange = e => setMarkWork(m, e.target.value);
   }
@@ -2240,27 +2257,37 @@ function paintWork(m) {
   const hasTeams = teamsOf(P).length > 0, mt = markTeam(m), canFix = Cloud.canManageDwg(m.projectId), oth = otherSteps(m);
   let html = (oth.length ? `<div class="sp-other"><i></i><span>${esc(t("Có bước do đội khác làm: {0}", [oth.map(s => `${s.name} – ${teamName(stepTeam(m, s.id))}`).join('; ')]))}</span></div>` : '') + `<div class="sp-head"><b>${esc(t("Tiến độ {0}/{1}", [p.done, p.total]))}</b><span class="pill" style="background:${st.color}">${esc(t(st.label))}</span><small>${esc(t("tự tính theo bước"))}</small></div>
     <div class="sp-bar"><i style="width:${p.total ? Math.round(p.done / p.total * 100) : 0}%;background:${st.color}"></i></div>`;
+  let prevReq = 0, ready = true; // số thứ tự bước bắt buộc ngay trước; các bước bắt buộc phía trước đã xong hết chưa
   p.w.steps.forEach((s, i) => {
-    const d = steps[s.id], nm = `${i + 1}. ${esc(s.name)}`;
+    const opt = isOptStep(p.w, s), d = steps[s.id], nm = `${i + 1}. ${esc(s.name)}${opt ? ` <span class="opt-tag">${esc(t("Nếu có"))}</span>` : ''}`;
     const tm = d ? stepTeam(m, s.id) : '', isOth = !!(d && mt && tm && tm !== mt);
     const tchip = d && hasTeams ? `<button class="sp-tm" data-tm="${s.id}" ${canFix ? '' : 'disabled'} aria-label="${esc(t("Đội làm bước này"))}">${teamDot(tm, 9)}${esc(tm ? teamName(tm) : t("Chưa rõ đội"))}</button>` : '';
     if (d) html += `<div class="sp-row done${isOth ? ' other' : ''}"><button class="sp-ck" data-un="${s.id}" ${can ? '' : 'disabled'} aria-label="${esc(t("Bỏ tick {0}", [s.name]))}">${svgCheck}</button><div><b>${nm}</b><small>${esc(fmtISO(d.d))}${d.name ? ' · ' + esc(d.name) : ''}</small></div>${tchip}</div>`;
     else if (p.next?.id === s.id) html += `<div class="sp-row next"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("Ngày:"))} <input type="date" id="spDate" value="${todayISO()}" max="${todayISO()}" ${can ? '' : 'disabled'}>${hasTeams ? ' · ' + esc(mt ? teamName(mt) : t("Chưa giao đội")) : ''}</small></div><button class="sp-go" id="spGo" ${can ? '' : 'disabled'}>${esc(t("Xong bước này"))}</button>${activeTeams(P).length ? `<button class="sp-alt" id="spAlt" ${can ? '' : 'disabled'} aria-label="${esc(t("Đội khác làm bước này"))}">▸</button>` : ''}</div>`;
-    else html += `<div class="sp-row later"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("làm sau bước {0}", [i]))}</small></div></div>`;
+    else if (opt && ready) html += `<div class="sp-row optn"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("Ngày:"))} <input type="date" data-od="${s.id}" value="${todayISO()}" max="${todayISO()}" ${can ? '' : 'disabled'}>${hasTeams ? ' · ' + esc(mt ? teamName(mt) : t("Chưa giao đội")) : ''}</small></div><button class="sp-go" data-og="${s.id}" ${can ? '' : 'disabled'}>${esc(t("Có làm"))}</button>${activeTeams(P).length ? `<button class="sp-alt" data-oa="${s.id}" ${can ? '' : 'disabled'} aria-label="${esc(t("Đội khác làm bước này"))}">▸</button>` : ''}</div>`;
+    else html += `<div class="sp-row later"><span class="sp-ck"></span><div><b>${nm}</b><small>${esc(t("làm sau bước {0}", [prevReq]))}</small></div></div>`;
+    if (!opt) { prevReq = i + 1; if (!d) ready = false; }
   });
-  html += `<p class="sp-note">${esc(t("Bỏ tick một bước thì các bước sau cũng bỏ. Đủ {0}/{0} bước → tự chuyển Đã xong.", [p.total]))}</p>`;
+  html += `<p class="sp-note">${esc(t("Bỏ tick một bước thì các bước sau cũng bỏ. Đủ {0}/{0} bước → tự chuyển Đã xong.", [p.total]))}${p.w.steps.some(s => isOptStep(p.w, s)) ? ' ' + esc(t("Bước “Nếu có”: có làm thì tick, không làm thì bỏ qua.")) : ''}</p>`;
   box.innerHTML = html;
   $('#spGo', box)?.addEventListener('click', async () => {
     const d = $('#spDate').value || todayISO();
     if (await tickStep(m, p.next.id, d)) afterTick(m, t("Đã xong bước “{0}” · {1}", [p.next.name, progTxt(m)]));
   });
   // v2.13: ▸ – chọn đội khác làm riêng bước này (không đổi đội phụ trách)
-  $('#spAlt', box)?.addEventListener('click', async () => {
-    const d = $('#spDate').value || todayISO(), nx = p.next;
+  const tickAlt = async (nx, d) => {
     const tm = await pickTeam(t("Đội làm bước này"), mt, t("Bước “{0}” – mặc định là đội phụ trách. Chọn đội khác nếu đội khác làm bước này.", [nx.name]));
     if (tm == null) return;
     if (await tickStep(m, nx.id, d, tm)) afterTick(m, t("Đã xong bước “{0}” · {1}", [nx.name, progTxt(m)]) + (tm ? ' · ' + teamName(tm) : ''));
+  };
+  $('#spAlt', box)?.addEventListener('click', () => tickAlt(p.next, $('#spDate').value || todayISO()));
+  // v2.20: bước "nếu có" – có làm thì tick (kèm ngày, đội), không thì bỏ qua
+  const optD = id => $(`[data-od="${id}"]`, box).value || todayISO(), optS = id => p.w.steps.find(s => s.id === id);
+  box.querySelectorAll('[data-og]').forEach(b => b.onclick = async () => {
+    const s = optS(b.dataset.og);
+    if (await tickStep(m, s.id, optD(s.id))) afterTick(m, t("Đã xong bước “{0}” · {1}", [s.name, progTxt(m)]));
   });
+  box.querySelectorAll('[data-oa]').forEach(b => b.onclick = () => tickAlt(optS(b.dataset.oa), optD(b.dataset.oa)));
   box.querySelectorAll('[data-tm]').forEach(b => b.onclick = async () => {
     const sid = b.dataset.tm, sn = p.w.steps.find(s => s.id === sid)?.name || '';
     const tm = await pickTeam(t("Đội làm bước này"), stepTeam(m, sid), t("Sửa đội đã làm bước “{0}”.", [sn]));
@@ -2268,7 +2295,7 @@ function paintWork(m) {
     if (await setStepTeam(m, sid, tm)) afterTick(m, t("Đã sửa đội bước “{0}”", [sn]));
   });
   box.querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
-    const sid = b.dataset.un, k = p.w.steps.findIndex(s => s.id === sid), later = p.w.steps.slice(k + 1).filter(s => steps[s.id]);
+    const sid = b.dataset.un, k = p.w.steps.findIndex(s => s.id === sid), later = isOptStep(p.w, p.w.steps[k]) ? [] : p.w.steps.slice(k + 1).filter(s => steps[s.id]);
     if (later.length && !await confirmBox(t("Bỏ tick “{0}”?", [p.w.steps[k].name]), t("Các bước sau đã tick cũng bị bỏ: <b>{0}</b>.", [esc(later.map(s => s.name).join(', '))]), t("Bỏ tick"), true)) return;
     if (await untickStep(m, sid)) afterTick(m, t("Đã bỏ tick “{0}”", [p.w.steps[k].name]));
   });
@@ -2294,7 +2321,7 @@ async function setMyName() {
   try { localStorage.setItem('pm.myName', v); } catch {}
   toast(v ? t("Đã lưu tên: {0}", [v]) : t("Đã xóa tên"));
 }
-/** Tick bước stepId (các bước trước chưa tick cũng được tick cùng ngày – làm theo thứ tự).
+/** Tick bước stepId (các bước bắt buộc phía trước chưa tick cũng được tick cùng ngày – làm theo thứ tự; bước “nếu có” thì không).
     v2.13: team = đội làm (mặc định đội phụ trách); điểm chưa giao đội và không chọn đội → không ghi, bước theo đội được giao sau. */
 async function tickStep(m, stepId, dISO, team) {
   const p = workProg(m); if (!p || !Cloud.canTick(m.projectId)) return false;
@@ -2303,7 +2330,7 @@ async function tickStep(m, stepId, dISO, team) {
   const steps = { ...(m.steps || {}) };
   const tm = team === undefined ? markTeam(m) : team;
   for (const s of p.w.steps) {
-    if (!steps[s.id]) { steps[s.id] = { d: dISO || todayISO(), by, name }; if (tm || markTeam(m)) steps[s.id].team = tm; }
+    if (!steps[s.id] && (s.id === stepId || !isOptStep(p.w, s))) { steps[s.id] = { d: dISO || todayISO(), by, name }; if (tm || markTeam(m)) steps[s.id].team = tm; }
     if (s.id === stepId) break;
   }
   m.steps = steps; stepStatus(m);
@@ -2354,12 +2381,12 @@ function paintTeam(m) {
   });
   requestAnimationFrame(sync);
 }
-/** Bỏ tick bước stepId và mọi bước sau nó. */
+/** Bỏ tick bước stepId và mọi bước sau nó (bước “nếu có”: chỉ bỏ chính nó). */
 async function untickStep(m, stepId) {
   const p = workProg(m); if (!p || !Cloud.canTick(m.projectId)) return false;
   const k = p.w.steps.findIndex(s => s.id === stepId); if (k < 0) return false;
   const steps = { ...(m.steps || {}) };
-  p.w.steps.slice(k).forEach(s => delete steps[s.id]);
+  (isOptStep(p.w, p.w.steps[k]) ? [p.w.steps[k]] : p.w.steps.slice(k)).forEach(s => delete steps[s.id]);
   m.steps = steps; stepStatus(m);
   await saveMarker(m); return true;
 }
@@ -2905,7 +2932,7 @@ function filterSummary(proj = false) {
     const r = f.rep.startsWith('r:') ? fltReports().find(x => 'r:' + x.id === f.rep) : null;
     parts.push(f.rep === 'none' ? t("chưa xuất báo cáo") : f.rep === 'any' ? t("đã xuất báo cáo") : r ? t("trong báo cáo {0}", [rpRefLabel(r)]) : t("trong báo cáo đã chọn"));
   }
-  if (f.work) { const w = worksOf(S.project).find(x => x.id === f.work), st = w?.steps.find(x => x.id === f.step); parts.push((w?.name || '?') + (st ? ' – ' + t("chưa xong “{0}”", [st.name]) : '')); }
+  if (f.work) { const w = worksOf(S.project).find(x => x.id === f.work), st = w?.steps.find(x => x.id === f.step); parts.push((w?.name || '?') + (st ? ' – ' + t(isOptStep(w, st) ? "có làm “{0}”" : "chưa xong “{0}”", [st.name]) : '')); }
   if (f.teams?.length) { const nm = f.teams.map(x => x ? teamName(x) : t("chưa giao đội")).join(', '); parts.push(f.tmode === 'any' ? t("có tham gia: {0}", [nm]) : t("đội phụ trách: {0}", [nm])); }
   if (f.toth) parts.push(t("có đội khác làm"));
   if (dateRange(f)) parts.push(f.dby === 'u'
@@ -2952,7 +2979,7 @@ async function openFilter(proj = false) {
   const creators = [...new Set(S.markers.map(m => m.by || '').filter(Boolean))].sort((a, b) => creatorName(a).localeCompare(creatorName(b)));
   const byGrp = creators.length ? `<div class="grp"><span>${esc(t("Người tạo"))}</span><select id="fBy"><option value="">${esc(t("Tất cả"))}</option>${creators.map(e => `<option value="${esc(e)}" ${f.by === e ? 'selected' : ''}>${esc(creatorName(e))}${e === Cloud.user?.email ? esc(t(" (tôi)")) : ''}</option>`).join('')}</select></div>` : '';
   const works = worksOf(S.project);
-  const stepOpts = wid => { const w = works.find(x => x.id === wid); return `<option value="">${esc(t("Mọi bước"))}</option>` + (w ? w.steps.map(st => `<option value="${st.id}" ${f.step === st.id ? 'selected' : ''}>${esc(t("Chưa xong “{0}”", [st.name]))}</option>`).join('') : ''); };
+  const stepOpts = wid => { const w = works.find(x => x.id === wid); return `<option value="">${esc(t("Mọi bước"))}</option>` + (w ? w.steps.map(st => `<option value="${st.id}" ${f.step === st.id ? 'selected' : ''}>${esc(isOptStep(w, st) ? t("Có làm “{0}”", [st.name]) : t("Chưa xong “{0}”", [st.name]))}</option>`).join('') : ''); };
   const workGrp = works.length ? `<div class="grp"><span>${esc(t("Công tác thi công (Hiện trạng)"))}</span><select id="fWork"><option value="">${esc(t("Tất cả"))}</option>${works.map(w => `<option value="${w.id}" ${f.work === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <select id="fStep" style="margin-top:6px" ${f.work ? '' : 'hidden'}>${stepOpts(f.work)}</select></div>` : '';
   const ALL = [['', t("Tất cả")]];
@@ -3466,9 +3493,9 @@ function pdfTeamSymbol(pg, cx, cy, r, m, label, font, rot) {
   const { degrees, rgb } = window.PDFLib, white = rgb(1, 1, 1), p = workProg(m), mt = markTeam(m), toU = dispToU(rot);
   const r0 = p ? r * 0.8 : r;
   if (p && p.total) {
-    const R = r0 * 1.42, sw = r0 * 0.36, n = p.total, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
+    const R = r0 * 1.42, sw = r0 * 0.36, n = p.shown.length, gap = n > 1 ? Math.min(0.35, Math.PI / n * 0.5) : 0;
     pg.drawCircle({ x: cx, y: cy, size: R, borderColor: white, borderWidth: sw + r0 * 0.22 });
-    p.w.steps.forEach((st, i) => {
+    p.shown.forEach((st, i) => {
       const tm = stepTeam(m, st.id), col = pdfColor(m.steps?.[st.id] ? (tm ? teamColor(tm) : '#334155') : '#cbd5e1');
       if (n === 1) { pg.drawCircle({ x: cx, y: cy, size: R, borderColor: col, borderWidth: sw }); return; }
       const a0 = -Math.PI / 2 + i * 2 * Math.PI / n + gap / 2, a1 = -Math.PI / 2 + (i + 1) * 2 * Math.PI / n - gap / 2;
@@ -4040,7 +4067,7 @@ async function buildReport0(cfg, AL) {
         { const wp = workProg(m); if (wp) exs.unshift({ l: t("Hạng mục thi công – {0} ({1}/{2})", [wp.w.name, wp.done, wp.total]), lines: wp.w.steps.flatMap((st, k) => {
           const d = m.steps?.[st.id];
           const tm = d && teamsOf(P).length ? stepTeam(m, st.id) : '', oth = tm && markTeam(m) && tm !== markTeam(m);
-          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') + (tm ? ' · ' + teamName(tm) + (oth ? ' ' + t("(đội khác)") : '') : '') : t("chưa làm")), R, 9.2, CW - 34)
+          return wrap(`${k + 1}. ${st.name}: ` + (d ? fmtISO(d.d) + (d.name ? ' – ' + d.name : '') + (tm ? ' · ' + teamName(tm) + (oth ? ' ' + t("(đội khác)") : '') : '') : isOptStep(wp.w, st) ? t("không ghi nhận (bước nếu có)") : t("chưa làm")), R, 9.2, CW - 34)
             .map(s => d ? { s, color: STEP_DONE } : s); // v2.17.1: bước đã xong in chữ xanh lá
         }) }); }
         const cells = [];
@@ -5106,6 +5133,7 @@ function showHelp() {
   modal({ title: t("Hướng dẫn nhanh"), html: t("<ol>\n    <li>Tạo <b>dự án</b> và khai báo: mã dự án, chủ đầu tư, đơn vị lập, logo, các bên ký. Mỗi dự án dùng thông tin riêng.</li>\n    <li><b>Thêm bản vẽ PDF</b> vào dự án (chọn được nhiều file một lúc).</li>\n    <li>Trong bản vẽ bấm <b>Đánh dấu</b> → chọn <b>loại</b> (vướng mắc, phát sinh, thay đổi…) và <b>kiểu</b>: điểm, vùng, vùng mây hoặc mũi tên → chạm/kéo trên bản vẽ.</li>\n    <li>Mỗi loại có <b>ký hiệu riêng</b>, màu thể hiện <b>trạng thái</b>. Vướng mắc và Phát sinh có quy trình trạng thái riêng.</li>\n    <li>Nhập tiêu đề, ghi chú, phụ trách, hạn xử lý; chụp hoặc chọn ảnh hiện trường.</li>\n    <li><b>Bộ lọc</b> theo loại, trạng thái, phụ trách, quá hạn – áp dụng cho bản vẽ và danh sách.</li>\n    <li><b>Lập báo cáo PDF</b>: chọn loại, bản vẽ, trạng thái → bìa, bảng tổng hợp, ký xác nhận, phụ lục bản vẽ và ảnh. Số báo cáo tự tăng.</li>\n    <li><b>Sao lưu .pmk</b> để chuyển dự án sang máy khác hoặc gửi đồng nghiệp.</li></ol>") +
     t("<p><b>Bản vẽ:</b> ở màn hình dự án bấm <b>Chọn</b> để chọn nhiều bản vẽ → <b>Báo cáo</b>, <b>Nhân bản</b> hoặc <b>Sao chép</b> sang dự án khác (chỉ bản vẽ hoặc kèm điểm, ảnh). Bấm vào một ô <b>Thống kê</b> để xem danh sách điểm của loại đó trong toàn dự án; <b>Bộ lọc</b> lọc được theo bản vẽ.</p><p><b>Dấu tick ✓:</b> kiểu đánh dấu mới để tick vào ô bảng theo dõi trên bản vẽ – kéo lần đầu cho vừa ô, các lần sau chỉ cần chạm.</p>") +
     t("<p><b>Hạng mục thi công (Hiện trạng):</b> Quản lý dự án khai báo các <b>công tác</b> và trình tự bước ở menu ⋮ → <b>Công tác thi công</b>. Điểm Hiện trạng chọn một công tác rồi tick từng bước (ghi ngày, người tick); trạng thái tự tính. Nút <b>✓</b> ở thanh dưới bản vẽ bật <b>Tick nhanh</b>: chạm ký hiệu là xong bước kế tiếp.</p>") +
+    t("<p><b>Bước “Nếu có”:</b> bước không phải lúc nào cũng làm (VD: Sửa khung) thì Quản lý tick ô <b>Nếu có</b> trong <b>Công tác thi công</b>. Trong thẻ điểm, có làm thì bấm <b>Có làm</b> (nút <b>▸</b> để chọn đội khác), không làm thì bỏ qua; bước này không tính vào tiến độ.</p>") +
     (Cloud.enabled ? t("<p><b>Làm việc nhóm:</b> đăng nhập Google → mở dự án → menu ⋮ → <b>Làm việc nhóm</b> → mời thành viên bằng email. Mọi người cùng đánh dấu trên một dự án; mỗi ngày app tự lưu một phiên bản để người quản lý khôi phục khi cần. Bộ lọc có thêm mục <b>Người tạo</b>.</p>") : '') });
 }
 let deferredInstall = null;

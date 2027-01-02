@@ -1033,7 +1033,17 @@ const D = { en: {
 "Xếp lại theo tên": "Reset to name order",
 "Áp dụng trong từng nhóm bản vẽ.": "Applied within each drawing group.",
 "Bản vẽ thêm sau này tự vào đúng chỗ.": "Drawings added later go to the right place automatically.",
-"Đã lưu thứ tự bản vẽ": "Drawing order saved"
+"Đã lưu thứ tự bản vẽ": "Drawing order saved",
+"{0} nếu có": "{0} if needed",
+"Nếu có": "If needed",
+"Có làm": "Done",
+"Mỗi công tác cần ít nhất 1 bước bắt buộc": "Each work item needs at least 1 required step",
+"Bước không phải lúc nào cũng làm (VD: Sửa khung) thì tick “Nếu có”: có làm thì tick, không làm thì bỏ qua.": "For a step that is not always done (e.g. Frame repair), tick “If needed”: tick it when done, skip it otherwise.",
+"Bước “Nếu có”: có làm thì tick, không làm thì bỏ qua.": "“If needed” step: tick it when done, skip it otherwise.",
+"có làm “{0}”": "“{0}” done",
+"Có làm “{0}”": "“{0}” done",
+"không ghi nhận (bước nếu có)": "not recorded (if-needed step)",
+"<p><b>Bước “Nếu có”:</b> bước không phải lúc nào cũng làm (VD: Sửa khung) thì Quản lý tick ô <b>Nếu có</b> trong <b>Công tác thi công</b>. Trong thẻ điểm, có làm thì bấm <b>Có làm</b> (nút <b>▸</b> để chọn đội khác), không làm thì bỏ qua; bước này không tính vào tiến độ.</p>": "<p><b>“If needed” steps:</b> for a step that is not always done (e.g. Frame repair), the Manager ticks <b>If needed</b> in the construction work list. On the point card, press <b>Done</b> if it was done (<b>▸</b> to pick another team), or skip it; it does not count towards progress.</p>"
 }, zh: {
 "Hãy đóng các cửa sổ khác của app để cập nhật dữ liệu": "请关闭本应用的其他窗口以更新数据",
 "Giao dịch bị hủy (có thể do hết dung lượng)": "操作已取消（存储空间可能已满）",
@@ -2067,7 +2077,17 @@ const D = { en: {
 "Xếp lại theo tên": "重置为按名称",
 "Áp dụng trong từng nhóm bản vẽ.": "在每个图纸分组内生效。",
 "Bản vẽ thêm sau này tự vào đúng chỗ.": "以后添加的图纸会自动排到相应位置。",
-"Đã lưu thứ tự bản vẽ": "已保存图纸顺序"
+"Đã lưu thứ tự bản vẽ": "已保存图纸顺序",
+"{0} nếu có": "{0} 个按需",
+"Nếu có": "按需",
+"Có làm": "已做",
+"Mỗi công tác cần ít nhất 1 bước bắt buộc": "每个工作至少需要 1 个必做步骤",
+"Bước không phải lúc nào cũng làm (VD: Sửa khung) thì tick “Nếu có”: có làm thì tick, không làm thì bỏ qua.": "并非每次都做的步骤（如：修框）请勾选“按需”：做了就打勾，没做就跳过。",
+"Bước “Nếu có”: có làm thì tick, không làm thì bỏ qua.": "“按需”步骤：做了就打勾，没做就跳过。",
+"có làm “{0}”": "已做“{0}”",
+"Có làm “{0}”": "已做“{0}”",
+"không ghi nhận (bước nếu có)": "无记录（按需步骤）",
+"<p><b>Bước “Nếu có”:</b> bước không phải lúc nào cũng làm (VD: Sửa khung) thì Quản lý tick ô <b>Nếu có</b> trong <b>Công tác thi công</b>. Trong thẻ điểm, có làm thì bấm <b>Có làm</b> (nút <b>▸</b> để chọn đội khác), không làm thì bỏ qua; bước này không tính vào tiến độ.</p>": "<p><b>“按需”步骤：</b>并非每次都做的步骤（如：修框），由管理员在施工工作列表中勾选<b>按需</b>。在点卡片中，做了就按<b>已做</b>（<b>▸</b> 选择其他班组），没做就跳过；该步骤不计入进度。</p>"
 } };
 const norm = l => (l === 'en' || l === 'zh') ? l : 'vi';
 function initial() {

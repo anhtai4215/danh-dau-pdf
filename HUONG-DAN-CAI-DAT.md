@@ -7,7 +7,7 @@ Toàn bộ bản vẽ, ghi chú và ảnh **lưu ngay trong điện thoại**. D
 ## Cài đặt / cập nhật
 
 1. Vào repo GitHub → **Add file → Upload files** → **choose your files** → mở thư mục `danh-dau-pdf`,
-   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.19.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
+   nhấn **Ctrl + A** để chọn **tất cả file** (bản 2.20.0: 26 file – không kèm `firebase-config.js`, file cấu hình đã có trên GitHub giữ nguyên) (không có thư mục con) → **Open** → **Commit changes**.
 2. Lần đầu: vào **Settings → Pages** → Branch `main`, thư mục `/ (root)` → **Save**.
 3. Mở địa chỉ `https://<tài-khoản>.github.io/<tên-repo>/` trên điện thoại:
    - **Android (Chrome):** bấm **Cài đặt** hoặc menu ⋮ → **Cài đặt ứng dụng**.
@@ -121,6 +121,19 @@ Gỡ app hoặc xóa dữ liệu trình duyệt sẽ mất dữ liệu, nên sao
 - **Dấu tick ✓**: kiểu đánh dấu mới (xem mục *Kiểu đánh dấu*). Mỗi dấu tick là một điểm ghi nhận đầy đủ (mã, ảnh, trạng thái); trên bản vẽ và báo cáo hiện dấu ✓ kèm số nhỏ ở góc.
 - **Trên laptop**: hàng chọn loại ghi nhận trong thẻ chi tiết và thanh công cụ **kéo ngang bằng chuột** hoặc **lăn chuột** để xem đủ 8 loại.
 - Dự án nhóm: mọi thành viên nên mở lại app để nhận bản 2.7.0 (bản cũ chưa hiểu dấu tick, sẽ hiện nó như một điểm thường).
+
+## Có gì mới trong bản 2.20.0 – Bước thi công “Nếu có”
+- Menu ⋮ → **Công tác thi công**: mỗi bước có ô **Nếu có**. Tick ô này cho bước không phải lúc nào cũng làm (VD: *Sửa khung*), rồi bấm **Lưu**. Thứ tự các bước giữ nguyên. Dự án nhóm: chỉ **Quản lý** khai báo được.
+- Trong thẻ điểm, khi các bước trước đã xong, bước “Nếu có” hiện cùng lúc với bước kế tiếp:
+  - Có làm: bấm **Có làm** (ghi cho đội phụ trách) hoặc **▸** để chọn **đội khác** đã làm.
+  - Không làm: bỏ qua, bấm *Xong bước này* ở bước sau. App không tự tick bước “Nếu có” nữa.
+  - Tick bổ sung được cả khi điểm đã xong. Bỏ tick bước “Nếu có” không làm mất các bước sau.
+- Bước “Nếu có” **không tính vào tiến độ**: công tác 6 bước có 1 bước “Nếu có” thì đủ là **5/5**.
+- Bộ lọc theo công tác: chọn **Có làm “Sửa khung”** để xem đúng các vị trí có sửa.
+- Tick nhanh, Bảng quản lý, Excel, báo cáo PDF đi theo cách tính mới.
+- Các tick “Sửa khung” đã có từ trước được giữ nguyên. Vị trí nào thực tế không sửa thì mở thẻ điểm và bỏ tick riêng bước đó.
+- Mọi máy trong dự án nhóm nên cập nhật: máy còn chạy bản cũ vẫn tự tick bước “Nếu có”, và nếu Quản lý lưu danh sách công tác bằng bản cũ thì dấu “Nếu có” bị mất.
+- Bản này gồm đủ các thay đổi của bản 2.19.0. Luật Firebase không đổi.
 
 ## Có gì mới trong bản 2.19.0 – Sắp xếp thứ tự bản vẽ
 - Màn hình dự án, mục **Bản vẽ** có nút **Sắp xếp** (hiện khi dự án có từ 2 bản vẽ). Có 4 kiểu:
